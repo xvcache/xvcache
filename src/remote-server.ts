@@ -11,6 +11,7 @@ import { KeyDeliveryService, cloudflareMailer } from "./key-delivery.js";
 import { startRemoteServer } from "./remote.js";
 import { paymentLinkBilling, isTestPaymentLink } from "./stripe-webhook.js";
 import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-price-table.js";
+import { runOperatorCommand } from "./operator-keys.js";
 
 /**
  * Hosted XVcache MCP server (Streamable HTTP, hash-only). Local use only for now (L3):
@@ -30,6 +31,7 @@ import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-
  *   domain onboarded to Cloudflare Email Sending), XVCACHE_EMAIL_FROM_NAME, XVCACHE_EMAIL_REPLY_TO, CLOUDFLARE_ACCOUNT_ID,
  *   CLOUDFLARE_EMAIL_API_TOKEN ("Email Sending: Edit"), XVCACHE_KEY_LINK_TTL_HOURS (default 24).
  * Operator: `xvcache-remote --create-key [quota]` prints a test API key once.
+ * Trial keys (see operator-keys.ts): `--create-trial-key [--days 14] [--quota 30] [--note text]`, `--revoke-key <id>`, `--list-keys`.
  */
 loadLocalEnv();
 const env = process.env;
@@ -51,6 +53,11 @@ if (process.argv[2] === "--create-key") {
   const { api_key } = await store.createApiKey({ plan_id: "coffre-horodate", quota: Number.isFinite(quota) ? quota : null, status: "active" });
   process.stdout.write(api_key + "\n");
   process.exit(0);
+}
+
+{
+  const code = await runOperatorCommand(process.argv.slice(2), store, { out: (t) => process.stdout.write(t), err: (t) => process.stderr.write(t) });
+  if (code !== null) process.exit(code);
 }
 
 const tsa = resolveHostedTsaProvider(env);

@@ -35,7 +35,31 @@ export type SubscriptionRecord = {
   email?: string;
   /** When the subscription first became past_due or canceled. Window for existing-proof PDFs starts here. */
   ended_at?: string;
+  /**
+   * Trial keys (operator command --create-trial-key). Optional and backward compatible: absent = no expiry.
+   * A "trialing" key whose expires_at is past can no longer timestamp; it never turns into a paid key by itself.
+   */
+  expires_at?: string;
+  trial_days?: number;
+  /** Free operator note (e.g. which organisation got the trial). Never shown to the customer. */
+  note?: string;
+  /** Set by --revoke-key (status → canceled). */
+  revoked_at?: string;
+  revoked_reason?: string;
 };
+
+/** After the end of a trial key (expiry or revocation), its PDF reports stay downloadable this long (rule of Sophie, 23/11/2026). */
+export const TRIAL_PDF_GRACE_MS = 90 * 24 * 3600 * 1000;
+export const DEFAULT_TRIAL_DAYS = 14;
+export const DEFAULT_TRIAL_QUOTA = 30;
+
+/** Public, non-secret id of a key: "k_" + the first 12 hex chars of its SHA-256. Never the key, never the full hash. */
+export function keyIdOf(key_hash: string): string {
+  return "k_" + key_hash.slice(0, 12);
+}
+
+export type KeyListing = { id: string; status: SubscriptionStatus; plan_id: string; expires_at: string | null; quota: number | null; created_at: string; revoked_at?: string; note?: string };
+export type OperatorLogLine = { at: string; action: "create_trial_key" | "revoke_key"; id: string; detail?: string };
 
 /**
  * 0.3.0 — key delivery by email: a ONE-TIME link valid a short time (24 h by default).
@@ -145,6 +169,8 @@ type StoreFile = {
   unlinked_checkouts?: { event_id: string; session: string; customer?: string; subscription?: string; at: string }[];
   /** 0.3.0: one-time key-delivery links (hashed tokens, encrypted keys). */
   key_deliveries?: KeyDeliveryRecord[];
+  /** Timestamped trace of operator actions on keys (ids only, never a key). */
+  operator_log?: OperatorLogLine[];
 };
 
 /** Normalised billing event (built from a verified Stripe event by stripe-webhook.ts). */
@@ -217,6 +243,9 @@ export type SubscriptionView = {
   next_reset: string;
   default_lang: string;
   key_hint: string;
+  /** Trial keys only: end of the trial (ISO). */
+  expires_at?: string;
+  trial_expired?: boolean;
   /** Plain API key: returned once (first get_subscription after activation), null afterwards. */
   api_key: string | null;
 };
@@ -485,6 +514,83 @@ export class SubscriptionStore {
     });
   }
 
+  /** True for a trial key ("trialing" + expires_at) whose end date is reached. Keys without expires_at never expire. */
+  isTrialExpired(rec: SubscriptionRecord): boolean {
+    return rec.status === "trialing" && typeof rec.expires_at === "string" && Date.parse(rec.expires_at) <= this.now().getTime();
+  }
+
+  /**
+   * Read access (get_report_pdf, get_usage) for a trial key that has ended (expired, or revoked by the operator):
+   * allowed for TRIAL_PDF_GRACE_MS after the end. Only for trial keys (records with expires_at); paid keys are unchanged (A4).
+   */
+  trialReadAllowed(rec: SubscriptionRecord): boolean {
+    if (!rec.expires_at) return false;
+    const ends = [Date.parse(rec.expires_at), rec.revoked_at ? Date.parse(rec.revoked_at) : Infinity].filter(Number.isFinite);
+    const end = Math.min(...ends);
+    return this.now().getTime() < end + TRIAL_PDF_GRACE_MS;
+  }
+
+  /** Operator: mint a trial key (status trialing, expires after `days`). The plain key is returned ONCE, never stored. */
+  createTrialKey(o: { days?: number; quota?: number | null; note?: string; default_lang?: string } = {}): Promise<{ api_key: string; id: string; expires_at: string; quota: number | null }> {
+    const days = o.days ?? DEFAULT_TRIAL_DAYS;
+    if (!Number.isInteger(days) || days < 1 || days > 90) return Promise.reject(new Error("--days must be an integer between 1 and 90"));
+    const quota = o.quota === undefined ? DEFAULT_TRIAL_QUOTA : o.quota;
+    if (quota !== null && (!Number.isInteger(quota) || quota < 0)) return Promise.reject(new Error("--quota must be a positive integer"));
+    const note = o.note?.replace(/[\r\n\t]+/g, " ").trim().slice(0, 200) || undefined;
+    return this.tx((data) => {
+      const api_key = newSecret("xvc_", 32);
+      const rec = this.newRecord(api_key, { plan_id: "essai", quota, status: "trialing", default_lang: o.default_lang });
+      const expires_at = new Date(this.now().getTime() + days * 86400e3).toISOString();
+      rec.expires_at = expires_at;
+      rec.trial_days = days;
+      if (note) rec.note = note;
+      data.subscriptions.push(rec);
+      const id = keyIdOf(rec.key_hash);
+      (data.operator_log ??= []).push({ at: this.now().toISOString(), action: "create_trial_key", id, detail: `days=${days} quota=${quota ?? "none"} expires_at=${expires_at}` });
+      return { api_key, id, expires_at, quota };
+    });
+  }
+
+  /** Find ONE key by its id (k_…), a hex prefix of its hash (8+ chars) or the full key. Never returns the key. */
+  private findKey(data: StoreFile, ref: string): SubscriptionRecord | "not_found" | "ambiguous" {
+    const r = ref.trim();
+    if (r.startsWith("xvc_")) return data.subscriptions.find((s) => s.key_hash === hashSecret(r)) ?? "not_found";
+    const hex = r.replace(/^k_/, "").toLowerCase();
+    if (!/^[0-9a-f]{8,64}$/.test(hex)) return "not_found";
+    const m = data.subscriptions.filter((s) => s.key_hash.startsWith(hex));
+    return m.length === 1 ? m[0] : m.length ? "ambiguous" : "not_found";
+  }
+
+  /** Operator: revoke a key (status → canceled), with a timestamped trace. Proofs already issued stay verifiable. */
+  revokeKey(ref: string, reason?: string): Promise<{ ok: true; id: string; previous_status: SubscriptionStatus; revoked_at: string } | { ok: false; error: "not_found" | "ambiguous" | "already_canceled"; id?: string }> {
+    return this.tx((data) => {
+      const rec = this.findKey(data, ref);
+      if (rec === "not_found" || rec === "ambiguous") return { ok: false as const, error: rec };
+      const id = keyIdOf(rec.key_hash);
+      if (rec.status === "canceled") return { ok: false as const, error: "already_canceled" as const, id };
+      const previous_status = rec.status;
+      const at = this.now().toISOString();
+      rec.status = "canceled";
+      rec.revoked_at = at;
+      const why = reason?.replace(/[\r\n\t]+/g, " ").trim().slice(0, 200);
+      if (why) rec.revoked_reason = why;
+      (data.operator_log ??= []).push({ at, action: "revoke_key", id, detail: `previous_status=${previous_status}${why ? ` reason=${why}` : ""}` });
+      return { ok: true as const, id, previous_status, revoked_at: at };
+    });
+  }
+
+  /** Operator: list keys without any secret (no key, no full hash, no email). */
+  listKeys(): Promise<KeyListing[]> {
+    return this.tx((data) => data.subscriptions.map((s) => ({
+      id: keyIdOf(s.key_hash), status: s.status, plan_id: s.plan_id, expires_at: s.expires_at ?? null, quota: s.quota, created_at: s.created_at,
+      ...(s.revoked_at ? { revoked_at: s.revoked_at } : {}), ...(s.note ? { note: s.note } : {}),
+    })), false);
+  }
+
+  operatorLog(): Promise<OperatorLogLine[]> {
+    return this.tx((data) => [...(data.operator_log ?? [])], false);
+  }
+
   authenticate(api_key: string | undefined | null): Promise<SubscriptionRecord | null> {
     if (!api_key) return Promise.resolve(null);
     const h = hashSecret(api_key.trim());
@@ -726,6 +832,7 @@ export class SubscriptionStore {
       next_reset: nextMonthStart(this.now()).toISOString(),
       default_lang: rec.default_lang,
       key_hint: rec.key_hint,
+      ...(rec.expires_at ? { expires_at: rec.expires_at, trial_expired: this.isTrialExpired(rec) } : {}),
       api_key,
     };
   }

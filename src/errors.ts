@@ -18,7 +18,8 @@ export type ToolErrorCode =
   | "TSA_UNAVAILABLE"
   | "NOT_FOUND"
   | "PROOF_NOT_FOUND"
-  | "PROOF_INVALID";
+  | "PROOF_INVALID"
+  | "TRIAL_EXPIRED";
 
 export type ToolError = {
   ok: false;

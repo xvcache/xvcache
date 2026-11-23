@@ -77,6 +77,24 @@ function paymentRequired(): ToolError {
     { next_tool: "present_to_client" });
 }
 
+/**
+ * End of a trial key. TEXT TO BE VALIDATED BY SOPHIE (draft of 23/11/2026). Never switches to a paid plan by itself.
+ * Proofs already issued stay verifiable for free (verify_document / verify_proof need no key).
+ */
+export function trialEndedText(days: number): { fr: string; en: string } {
+  return {
+    fr: `L'essai gratuit de ${days} jours est terminé. Cette clé ne permet plus d'horodater. Les preuves déjà émises restent vérifiables gratuitement (verify_document), et leurs rapports PDF restent téléchargeables pendant 90 jours. Pour continuer, écrivez à contact@xvcache.com.`,
+    en: `The ${days}-day free trial has ended. This key can no longer timestamp. Proofs already issued remain verifiable for free (verify_document), and their PDF reports remain downloadable for 90 days. To continue, write to contact@xvcache.com.`,
+  };
+}
+function trialExpired(rec: SubscriptionRecord, lang?: string): ToolError {
+  const t = trialEndedText(rec.trial_days ?? 14);
+  const fr = resolveLang(lang ?? rec.default_lang).lang === "fr";
+  return { ...toolError("TRIAL_EXPIRED", fr ? t.fr : t.en, false,
+    "Tell the human this sentence once. Do not retry and do not start a payment on your own. Free alternative: verify_document still works without a key.",
+    { expires_at: rec.expires_at, message_fr: t.fr, message_en: t.en, text_status: "draft, to be validated by Sophie" }), message_lang: fr ? "fr" : "en" };
+}
+
 function hashInvalid(what: string): ToolError {
   return toolError("HASH_INVALID", `${what} is not a SHA-256 fingerprint (exactly 64 hexadecimal characters). XVcache never accepts document content.`, false,
     "Compute the SHA-256 of the file on the lawyer's machine (sha256sum / Get-FileHash / shasum -a 256) and send only the 64-character hex string. Never paste or upload the document.");
@@ -108,10 +126,20 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     return (opts.now ?? (() => opts.store.currentTime()))();
   }
 
-  async function auth(apiKey: string | null): Promise<SubscriptionRecord | ToolError> {
+  /**
+   * mode "write" = timestamping (certify_document, certify_hash): refused for an expired trial key.
+   * mode "read" = get_report_pdf / get_usage: a trial key that has ended (expired or revoked) keeps read access
+   * for 90 days after its end (TRIAL_PDF_GRACE_MS). Paid keys: unchanged (active or trialing only — see audit A4).
+   */
+  async function auth(apiKey: string | null, mode: "write" | "read" = "write", lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
     const rec = await opts.store.authenticate(apiKey);
     if (!rec) return toolError("INVALID_KEY", "This API key is not recognised.", false, "Check the key (it starts with xvc_). Lost key: call present_to_client to subscribe again, or contact the operator.", { next_tool: "present_to_client" });
+    if (rec.expires_at) {
+      const ended = rec.status === "canceled" || opts.store.isTrialExpired(rec);
+      if (ended && mode === "read" && opts.store.trialReadAllowed(rec)) return rec;
+      if (ended) return trialExpired(rec, lang);
+    }
     if (rec.status !== "active" && rec.status !== "trialing") {
       return toolError("PAYMENT_REQUIRED", `The subscription is ${rec.status}.`, false, "Tell the human in one sentence that the subscription must be renewed; call present_to_client.", { next_tool: "present_to_client" });
     }
@@ -130,10 +158,12 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   }
 
   /** PDF of existing proofs: allowed while the subscription is live, or during the post-termination window. */
-  async function authExistingProofPdf(apiKey: string | null): Promise<SubscriptionRecord | ToolError> {
+  async function authExistingProofPdf(apiKey: string | null, lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
     const rec = await opts.store.authenticate(apiKey);
     if (!rec) return toolError("INVALID_KEY", "This API key is not recognised.", false, "Check the key (it starts with xvc_). Lost key: call present_to_client to subscribe again, or contact the operator.", { next_tool: "present_to_client" });
+    // Trial keys (expires_at): read window after the end of the trial = TRIAL_PDF_GRACE_MS (90 days, to align with Julien).
+    if (rec.expires_at) return auth(apiKey, "read", lang);
     const access = existingProofAccess(rec, clock());
     if (access === "expired") return accessEnded(rec);
     return rec;
@@ -166,7 +196,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         return err(toolError("LABEL_INVALID", `Label of item ${i} is longer than ${MAX_LABEL} characters.`, false, `Shorten the label to ${MAX_LABEL} characters, without client names.`));
       }
     }
-    const a = await auth(apiKey);
+    const a = await auth(apiKey, "write", lang);
     if ("code" in a) return err(a);
     const L = resolveLang(lang ?? a.default_lang);
     // Proofs are not capped (decision of 23/11/2026): informational counter only. Never QUOTA_EXCEEDED.
@@ -312,7 +342,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       description: "Usage information for this month (informational counter; proofs are not capped). Needs the API key.",
       inputSchema: {},
     }, async () => {
-      const a = await auth(apiKey);
+      const a = await auth(apiKey, "read");
       if ("code" in a) return err(a);
       return json({ ok: true, ...publicUsage(await opts.store.usage(a.key_hash)) });
     });
@@ -359,7 +389,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     }, verifyHandler);
 
     const getReportPdfHandler = async ({ proof_id, lang, tz }: { proof_id: string; lang?: string; tz?: string }) => {
-      const a = await authExistingProofPdf(apiKey);
+      const a = await authExistingProofPdf(apiKey, lang);
       if ("code" in a) return err(a);
       const owner = await opts.witness.ownerOf(proof_id);
       if (owner !== a.key_hash) return err(toolError("PROOF_NOT_FOUND", "No proof with this id for this subscription.", false, "Check the proof_id printed on the PDF report."));

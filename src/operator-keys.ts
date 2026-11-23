@@ -1,0 +1,53 @@
+import { DEFAULT_TRIAL_DAYS, DEFAULT_TRIAL_QUOTA, type SubscriptionStore } from "./subscriptions.js";
+
+/**
+ * Operator commands on API keys (local CLI of xvcache-remote, run on the server by the operator; nothing is exposed over HTTP):
+ *   xvcache-remote --create-trial-key [--days 14] [--quota 30] [--note "free text"]
+ *       prints the key ONCE (stdout), with its id and end date; the key is stored hashed only.
+ *   xvcache-remote --revoke-key <id k_… | hash prefix (8+ hex) | full key> [--reason "free text"]
+ *       status → canceled, timestamped trace in the store (operator_log); never prints the key.
+ *   xvcache-remote --list-keys
+ *       id, status, plan, expires_at, quota (no key, no full hash, no email).
+ * "One trial per organisation" stays a manual rule: --note is free text, no SIREN / organisation field (decision of Julien, 23/11/2026).
+ */
+export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--list-keys"] as const;
+
+export type OperatorIo = { out: (s: string) => void; err: (s: string) => void };
+
+function opt(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** Returns the process exit code, or null when argv is not an operator command. */
+export async function runOperatorCommand(argv: string[], store: SubscriptionStore, io: OperatorIo): Promise<number | null> {
+  const cmd = argv[0];
+  if (!(OPERATOR_COMMANDS as readonly string[]).includes(cmd)) return null;
+  try {
+    if (cmd === "--create-trial-key") {
+      const daysS = opt(argv, "--days");
+      const quotaS = opt(argv, "--quota");
+      const days = daysS === undefined ? DEFAULT_TRIAL_DAYS : Number(daysS);
+      const quota = quotaS === undefined ? DEFAULT_TRIAL_QUOTA : quotaS === "none" ? null : Number(quotaS);
+      const r = await store.createTrialKey({ days, quota, note: opt(argv, "--note") });
+      io.err(`Trial key ${r.id} created: ${days} day(s), ends ${r.expires_at}, quota ${r.quota ?? "none"} (informational; proofs are not capped).\n`);
+      io.err("The key below is shown ONCE. Give it to the customer through a safe channel; it cannot be shown again.\n");
+      io.out(r.api_key + "\n");
+      return 0;
+    }
+    if (cmd === "--revoke-key") {
+      const ref = argv[1];
+      if (!ref || ref.startsWith("--")) { io.err("usage: xvcache-remote --revoke-key <id k_… | hash prefix | key> [--reason text]\n"); return 2; }
+      const r = await store.revokeKey(ref, opt(argv, "--reason"));
+      if (!r.ok) { io.err(`revoke: ${r.error}${r.id ? ` (${r.id})` : ""}\n`); return r.error === "already_canceled" ? 0 : 1; }
+      io.out(JSON.stringify({ ok: true, id: r.id, previous_status: r.previous_status, status: "canceled", revoked_at: r.revoked_at }) + "\n");
+      return 0;
+    }
+    const keys = await store.listKeys();
+    io.out(JSON.stringify(keys.map((k) => ({ id: k.id, status: k.status, plan_id: k.plan_id, expires_at: k.expires_at, quota: k.quota, ...(k.revoked_at ? { revoked_at: k.revoked_at } : {}), ...(k.note ? { note: k.note } : {}) })), null, 2) + "\n");
+    return 0;
+  } catch (e) {
+    io.err(`xvcache-remote: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
+}
