@@ -5,6 +5,8 @@
  */
 export type ToolErrorCode =
   | "CONSENT_REQUIRED"
+  /** Julien 16h09: the trial conversion notice was not shown / « M’abonner maintenant » not confirmed at the price shown. */
+  | "SUBSCRIBE_NOW_CONFIRMATION_REQUIRED"
   | "PLAN_UNKNOWN"
   | "BILLING_UNAVAILABLE"
   | "PAYMENT_REQUIRED"

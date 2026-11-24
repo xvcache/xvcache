@@ -122,7 +122,9 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
       return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true, price_ids: itemPriceIds(o),
         // BH3 guard: what Stripe does at the end of the trial when no payment method was added ("cancel" required).
         trial_missing_payment_method: typeof o.trial_settings?.end_behavior?.missing_payment_method === "string" ? o.trial_settings.end_behavior.missing_payment_method : undefined,
-        has_payment_method: !!(o.default_payment_method || o.default_source) };
+        has_payment_method: !!(o.default_payment_method || o.default_source),
+        // Julien 16h08: Stripe's own cancellation at the end of the trial (cancel_at is filled by Stripe with cancel_at_period_end too).
+        cancel_at: typeof o.cancel_at === "number" ? o.cancel_at : null, ...(typeof o.trial_end === "number" ? { trial_end: o.trial_end } : {}) };
     case "invoice.paid":
     case "invoice.payment_failed":
       return {
@@ -510,6 +512,20 @@ async function runPreventive(a: OperatorAction, d: PreventiveDeps): Promise<void
   }
 }
 
+/**
+ * Julien 16h08 — guard: every trial still WITHOUT a cancellation at its end confirmed by Stripe (after TRIAL_CANCEL_CONFIRM_MS)
+ * → one urgent human action + an alert (ids only). Runs at startup and with the periodic preventive timer.
+ */
+export async function trialCancelGuard(d: { store: SubscriptionStore; onOperatorAlert?: (m: string) => void }): Promise<number> {
+  const added = await d.store.trialCancelGuardSweep();
+  for (const a of added) {
+    try {
+      (d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] URGENT operator action ${a.id} trial_guard_violation (trial_cancel_not_scheduled) subscription=${a.subscription}: this trial has no scheduled cancellation confirmed by Stripe — Stripe would invoice it at the end of the trial if a card is on file. A human must set "cancel at period end" on it in the Stripe Dashboard now (xvcache-remote --billing-actions); due_before=${a.due_before}`);
+    } catch { /* never break */ }
+  }
+  return added.length;
+}
+
 /** Runs the preventive actions whose retry time has come. Returns the number of attempts made. Idempotent. */
 export async function retryPreventiveActions(d: PreventiveDeps & { startup?: boolean }): Promise<number> {
   const due = await d.store.duePreventiveActions(PREVENTIVE_ACTION_KINDS, { startup: d.startup });
@@ -554,7 +570,7 @@ export function isTestPaymentLink(url: string | undefined): boolean {
  *    of a chain (resumes at steps_done), or waiting for a retry.
  * Late Stripe events (redelivered for up to 3 days) then go through the normal, idempotent webhook path.
  */
-export async function reconcileBillingOnStartup(d: { store: SubscriptionStore; stripeServerApi?: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void; now?: () => number }): Promise<{ open_actions: number; overdue: number; retried: number }> {
+export async function reconcileBillingOnStartup(d: { store: SubscriptionStore; stripeServerApi?: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void; now?: () => number }): Promise<{ open_actions: number; overdue: number; retried: number; unscheduled_trials: number }> {
   const alert = d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n"));
   const now = d.now?.() ?? d.store.clock().getTime();
   const open = await d.store.openActionsToAnnounce();
@@ -567,5 +583,6 @@ export async function reconcileBillingOnStartup(d: { store: SubscriptionStore; s
     } catch { /* never break the start */ }
   }
   const retried = d.stripeServerApi ? await retryPreventiveActions({ store: d.store, stripeServerApi: d.stripeServerApi, log: d.log, onOperatorAlert: d.onOperatorAlert, startup: true }) : 0;
-  return { open_actions: open.length, overdue, retried };
+  const unscheduled = await trialCancelGuard({ store: d.store, onOperatorAlert: d.onOperatorAlert });
+  return { open_actions: open.length, overdue, retried, unscheduled_trials: unscheduled };
 }

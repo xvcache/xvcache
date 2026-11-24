@@ -437,7 +437,7 @@ test("O4 : /checkout/done affiche l'état RÉEL connu du serveur (webhooks reçu
       assert.ok(has(h, "unknown"), h);
       assert.ok(!has(h, "paid"));
     }
-    assert.equal(x.m.calls.filter((c) => c.op !== "createCheckoutSession").length, 0, "no Stripe read");
+    assert.equal(x.m.calls.filter((c) => c.op !== "createCheckoutSession" && c.op !== "stopTrialCharges").length, 0, "no Stripe read (the only other call is the J+14 cancellation scheduled on the trial)");
     assert.equal(RESTRICTED_KEY_PERMISSIONS["Checkout Sessions"], "Write", "unchanged: no Checkout Session read added");
   } finally { await x.srv.close(); }
 });
@@ -479,7 +479,7 @@ test("O5 (Julien 15h54) : l'essai de 14 jours est autorisé même quand les 50 p
     const noConsent = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel" }, key);
     assert.equal(noConsent.code, "CONSENT_REQUIRED");
     assert.equal(x.m.sessions.length, sessionsBefore, "no payment page without consent");
-    const ok = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois" }, key);
+    const ok = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois", subscribe_now_confirmed: true, price_shown_eur_excl_vat: 29 }, key);
     assert.equal(ok.ok, true, JSON.stringify(ok));
     assert.equal(x.m.sessions[x.m.sessions.length - 1].p.plan_id, "essentiel");
     // Essentiel trial: no launch notice.

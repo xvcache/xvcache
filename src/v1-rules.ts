@@ -264,3 +264,37 @@ export const CHECKOUT_RETURN_PAGES = Object.freeze({
     fr: { title: "Paiement non effectué", body: "Aucun paiement n'a été effectué. Vous pouvez fermer cette page ; pour reprendre, demandez-le de nouveau à votre assistant." },
   },
 });
+
+/**
+ * Julien 24/11/2026 16h08 (t242u): every trial must be cancelled by Stripe ITSELF at J+14 — no invoice, no charge — even
+ * if a card was added and our server is down. Mechanism (Stripe API 2026-11-18): a Checkout Session cannot set it at
+ * creation (subscription_data has neither cancel_at nor cancel_at_period_end), so the server sets
+ * cancel_at_period_end=true on the trial subscription right after its creation (checkout.session.completed /
+ * customer.subscription.created), as a durable preventive action (persisted, retried, resumed at startup).
+ * During a trial the current period ends at trial_end: Stripe cancels the subscription then, without any invoice and
+ * without proration (cancel_at_period_end never creates prorations; a cancel_at timestamp could). A paid subscription
+ * after the trial is always a NEW subscription (arbitrage b), after consent and the seat check.
+ */
+export const TRIAL_AUTO_CANCEL = Object.freeze({
+  mechanism: "cancel_at_period_end",
+  when: "right_after_trial_creation",
+  checkout_can_set_it_at_creation: false,
+} as const);
+/** Guard: a trial whose scheduled cancellation is not CONFIRMED by a Stripe event this long after it was requested → human. */
+export const TRIAL_CANCEL_CONFIRM_MS = 60 * 60e3;
+
+/**
+ * Julien 24/11/2026 16h09 (t243u), option A: subscribing during a trial ends the trial and billing starts at once (the
+ * remaining trial days are lost); the seat is taken at the first successful payment, never reserved during the trial.
+ * Shown word for word BEFORE any payment page; the human must answer "M’abonner maintenant" with the price shown.
+ * fr = Julien's exact words; en = DRAFT for Sophie.
+ */
+export const TRIAL_CONVERSION_NOTICE_TEXTS = Object.freeze({
+  fr: "En vous abonnant maintenant, votre essai se termine et la facturation commence immédiatement. Vous pouvez aussi attendre la fin de vos 14 jours.",
+  en: "By subscribing now, your trial ends and billing starts immediately. You can also wait until the end of your 14 days.",
+});
+export const SUBSCRIBE_NOW_LABELS = Object.freeze({ fr: "M’abonner maintenant", en: "Subscribe now" });
+export function trialConversionPriceText(planId: string, lang: string | undefined): { eur: number; text: string } {
+  const eur = Math.round((V1_PLAN_PRICES[planId]?.amount ?? V1_PLAN_PRICES.essentiel.amount) / 100);
+  return { eur, text: (lang ?? "").toLowerCase().startsWith("fr") ? `${eur} € HT/mois` : `€${eur} excl. VAT/month` };
+}

@@ -138,7 +138,7 @@ export const RESTRICTED_KEY_ENDPOINTS: readonly { method: string; path: string; 
   { method: "POST", path: "/v1/invoices/:id", permission: "Invoices: Write", why: "auto_advance=false on the draft invoice of a trial without consented conversion" },
   { method: "POST", path: "/v1/invoices/:id/finalize", permission: "Invoices: Write", why: "finalise WITHOUT collection (auto_advance=false) so the invoice can be voided" },
   { method: "POST", path: "/v1/invoices/:id/void", permission: "Invoices: Write", why: "void that invoice (no charge)" },
-  { method: "POST", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "cancel_at_period_end=true when a card appears on a trial" },
+  { method: "POST", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "cancel_at_period_end=true on every trial right after its creation (Julien 16h08: Stripe cancels it at J+14 without invoice, even with a card and the server down), and again when a card appears" },
   { method: "DELETE", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "end a trial without charge (replaced by a paid session, or started outside the server)" },
 ]);
 export const RESTRICTED_KEY_PERMISSIONS: Readonly<Record<string, "Write" | "Read" | "None">> = Object.freeze({

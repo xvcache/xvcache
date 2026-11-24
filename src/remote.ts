@@ -14,7 +14,7 @@ import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
 import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling } from "./server-checkout.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -423,16 +423,18 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     });
 
     s.registerTool("request_trial_conversion", {
-      description: "Only when the human, during a trial, clicks to subscribe now. Checks the launch price availability NOW and, if a seat is free, holds it for a payment page valid about 30 minutes (card only, entered on Stripe, never in the conversation). Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month only with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote); without it the trial ends with no charge. The paid subscription starts at payment. Never charges by itself. Needs the API key.",
-      inputSchema: { choice: z.enum(["launch", "essentiel"]).optional(), human_confirmed: z.boolean().optional(), consent_quote: z.string().optional() },
-    }, async ({ choice, human_confirmed, consent_quote }) => {
+      description: "Only when the human, during a trial, wants to subscribe now. Subscribing now ENDS the trial and billing starts immediately (the remaining trial days are lost); the human may also wait for the end of the 14 days (then nothing is charged). First call without subscribe_now_confirmed: you get the notice to show WORD FOR WORD (conversion_notice_localized) and the price (price_text_localized: €19 excl. VAT / month if a launch seat is free now, else €29); only if the human then answers « M’abonner maintenant » / \"Subscribe now\" call again with subscribe_now_confirmed=true and price_shown_eur_excl_vat. Without that confirmation no payment page is created. Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month only with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote). The payment page (about 30 minutes, card only, entered on Stripe, never in the conversation) creates a NEW paid subscription; the launch seat is taken at the first successful payment. Never charges by itself. Needs the API key.",
+      inputSchema: { choice: z.enum(["launch", "essentiel"]).optional(), human_confirmed: z.boolean().optional(), consent_quote: z.string().optional(),
+        subscribe_now_confirmed: z.boolean().optional(), price_shown_eur_excl_vat: z.number().optional() },
+    }, async ({ choice, human_confirmed, consent_quote, subscribe_now_confirmed, price_shown_eur_excl_vat }) => {
       const a = await auth(apiKey, "read");
       if ("code" in a) return err(a);
       const c = choice ?? "launch";
       if (c === "essentiel" && !(human_confirmed === true && (consent_quote ?? "").trim())) {
         return err(toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge.", consentRequiredMessage("essentiel", a.default_lang)));
       }
-      const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}) });
+      const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}),
+        subscribe_now: { confirmed: subscribe_now_confirmed === true, ...(typeof price_shown_eur_excl_vat === "number" ? { price_eur_excl_vat: price_shown_eur_excl_vat } : {}) } });
       if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
       const unavailable = () => toolError("BILLING_UNAVAILABLE", "No payment page can be created right now.", true,
         "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged; the trial ends by itself with no charge.");
@@ -444,7 +446,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         const s2 = await opts.billing.createConversionCheckout({ key_hash: a.key_hash, plan_id: r.plan_id, trial_subscription: r.trial_subscription, lang: r.lang,
           ...(r.reservation_id ? { reservation_id: r.reservation_id } : {}), ...(r.customer ? { customer: r.customer } : {}), ...(r.consent_essentiel ? { consent_essentiel: true } : {}) });
         return json({ ok: true, plan_id: r.plan_id, checkout_url: s2.checkout_url, expires_at: s2.expires_at, ...(r.reservation_id ? { launch_seat: "reserved_until_payment_page_ends" } : {}),
-          next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on Stripe, never in the conversation. The paid subscription starts at payment and the trial stops then. Without payment the trial ends with no charge.` });
+          next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on Stripe, never in the conversation. The trial ends and billing starts at payment (a new paid subscription). Without payment the trial ends at the end of the 14 days with no charge.` });
       } catch {
         return err(unavailable());
       }
@@ -634,7 +636,15 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     }, retryEvery)
     : undefined;
   retryTimer?.unref?.();
-  return { handler, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); opts.witness.close(); } };
+  // Julien 16h08: trials without a cancellation confirmed by Stripe → human + alert (also without any Stripe key wired).
+  const guardTimer = opts.stripeWebhookSecret && retryEvery > 0
+    ? setInterval(() => {
+      trialCancelGuard({ store: opts.store, onOperatorAlert: opts.onOperatorAlert })
+        .catch((e) => process.stderr.write(`xvcache-billing trial cancel guard error: ${e instanceof Error ? e.message : String(e)}\n`));
+    }, Math.max(retryEvery, 60_000))
+    : undefined;
+  guardTimer?.unref?.();
+  return { handler, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); if (guardTimer) clearInterval(guardTimer); opts.witness.close(); } };
 }
 
 /** Start the remote server on host:port (port 0 = any free port). */

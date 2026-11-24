@@ -329,11 +329,11 @@ test("D2 revised (arbitrage b, Julien 24/11 14h02): trial_will_end (J-3) with th
     const trialEnd = Math.floor(Date.now() / 1000) + 3 * 86400;
     const r = await post(x.hook, trialWillEnd("sub_trial_j3", trialEnd));
     assert.equal(r.status, 200);
-    assert.equal((await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3").length, 0, "J-3: information only");
+    assert.equal((await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3").filter((z) => z.reason !== "trial_cancel_not_scheduled").length, 0, "J-3: information only");
     assert.equal((await x.store.launchSeats()).reserved, 0, "no reservation at J-3");
     const d = await post(x.hook, invoiceCreatedDraft("sub_trial_j3"));
     assert.equal(d.status, 200);
-    const v = (await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3");
+    const v = (await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3" && z.reason !== "trial_cancel_not_scheduled");
     assert.equal(v.length, 1);
     assert.equal(v[0].kind, "void_trial_invoice");
     assert.equal(v[0].priority, "urgent");
@@ -350,7 +350,7 @@ test("D2: trial_will_end with a seat still available → no action, check record
     await post(x.hook, trialCheckout(t.ref, "sub_trial_ok"));
     const r = await post(x.hook, trialWillEnd("sub_trial_ok", Math.floor(Date.now() / 1000) + 3 * 86400));
     assert.equal(r.status, 200);
-    assert.equal((await x.store.operatorActions()).length, 0);
+    assert.equal((await x.store.operatorActions()).filter((z) => z.reason !== "trial_cancel_not_scheduled").length, 0);
     assert.ok(x.logs.some((l) => /trial_will_end:info/.test(String(l.applied))));
   } finally { await x.srv.close(); }
 });
@@ -465,7 +465,7 @@ test("BH3 flow revised (arbitrage b): request_trial_conversion never hands out a
     const t = await pairing(x.store);
     await post(x.hook, trialCheckout(t.ref, "sub_conv_1"));
     const key = await reveal(x.store, x.deliveries[0]);
-    const ok = await tool(x.srv.url, "request_trial_conversion", {}, key);
+    const ok = await tool(x.srv.url, "request_trial_conversion", { subscribe_now_confirmed: true, price_shown_eur_excl_vat: 19 }, key);
     assert.equal(ok.code, "BILLING_UNAVAILABLE", JSON.stringify(ok));
     assert.equal(ok.payment_method_url ?? null, null);
     assert.equal((await x.store.launchSeats()).reserved, 0, "reservation released: no session exists");
@@ -476,7 +476,7 @@ test("BH3 flow revised (arbitrage b): request_trial_conversion never hands out a
     assert.match(String(full.next_action), /€29/);
     assert.match(String(full.next_action), /no charge/i);
     assert.equal((await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel" }, key)).code, "CONSENT_REQUIRED");
-    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois" }, key);
+    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois", subscribe_now_confirmed: true, price_shown_eur_excl_vat: 29 }, key);
     assert.equal(yes.code, "BILLING_UNAVAILABLE");
     assert.equal((await x.store.operatorActions()).filter((z) => z.kind === "switch_to_essentiel_with_consent").length, 0, "never a switch of the trial's price");
   } finally { await x.srv.close(); }

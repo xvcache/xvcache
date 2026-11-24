@@ -297,9 +297,9 @@ test("(b) J-3 is information only; the real click (request_trial_conversion) che
     assert.equal((await x.store.launchSeats()).reserved, 0, "a trial reserves nothing");
     const j3 = await post(x.hook, withSub("trial_card_sub_created", "sub_trial_b1", (o, e) => { e.type = "customer.subscription.trial_will_end"; o.status = "trialing"; o.trial_end = Math.floor(Date.now() / 1000) + 3 * 86400; }));
     assert.equal(j3.json.ok, true);
-    assert.equal((await x.store.operatorActions()).length, 0, "J-3: no action");
+    assert.equal((await x.store.operatorActions()).filter((z) => z.reason !== "trial_cancel_not_scheduled").length, 0, "J-3: no action (the J+14 cancellation scheduled at creation is not a J-3 action)");
     assert.equal((await x.store.launchSeats()).reserved, 0, "J-3: no reservation");
-    const c = await tool(x.srv.url, "request_trial_conversion", {}, t.key);
+    const c = await tool(x.srv.url, "request_trial_conversion", { subscribe_now_confirmed: true, price_shown_eur_excl_vat: 19 }, t.key);
     assert.equal(c.ok, true, JSON.stringify(c));
     assert.match(c.checkout_url, /cs_test_srv_/);
     assert.equal(c.payment_method_url ?? null, null, "no fixed portal");
@@ -329,7 +329,7 @@ test("(b) conversion when full: LAUNCH_SEATS_FULL, Essentiel €29 only with exp
     const n = x.m.sessions.length;
     assert.equal((await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel" }, t.key)).code, "CONSENT_REQUIRED");
     assert.equal(x.m.sessions.length, n, "nothing created without consent");
-    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois" }, t.key);
+    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois", subscribe_now_confirmed: true, price_shown_eur_excl_vat: 29 }, t.key);
     assert.equal(yes.ok, true, JSON.stringify(yes));
     assert.equal(x.m.sessions[n].p.price_id, PRICE_ESS);
     assert.equal(x.m.sessions[n].p.metadata.consent_essentiel, "1");

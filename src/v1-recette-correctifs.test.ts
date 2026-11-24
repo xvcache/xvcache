@@ -294,7 +294,7 @@ test("4) trial → paid with seats full (real H4 events, no J-3 event sent): no 
     // Arbitrage (g) Q5 (Julien 24/11 14h02): past_due now also queues a follow-up (seat kept until the effective end).
     const all = (await store.operatorActions()).filter((a) => a.subscription);
     assert.ok(all.some((a) => a.kind === "past_due_follow_up" && a.subscription === sub), JSON.stringify(all));
-    const acts = all.filter((a) => a.kind !== "past_due_follow_up");
+    const acts = all.filter((a) => a.kind !== "past_due_follow_up" && a.reason !== "trial_cancel_not_scheduled");
     assert.equal(acts.length, 1);
     assert.deepEqual({ kind: acts[0].kind, reason: acts[0].reason, subscription: acts[0].subscription }, { kind: "human_review_paid_without_seat", reason: "launch_seats_full_on_conversion", subscription: sub });
     assert.ok(alerts.some((a) => /launch_seats_full_on_conversion/.test(a)));
