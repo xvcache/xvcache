@@ -161,10 +161,12 @@ test("unchanged: active key, Stripe-style trialing key without expires_at, legac
       assert.equal(sub.expires_at, undefined);
       assert.equal(sub.trial_expired, undefined);
     }
-    // a paid canceled key keeps today's behaviour (PAYMENT_REQUIRED) — A4 is not decided here
+    // a paid canceled key follows A4 (0.3.1): no new timestamp, but existing-proof PDFs stay reachable during the
+    // post-termination window (here the proof id is unknown → PROOF_NOT_FOUND, not PAYMENT_REQUIRED).
     await store.revokeKey(active.api_key);
     const c = await connect(srv.url, active.api_key);
-    assert.equal(body(await c.callTool({ name: "get_report_pdf", arguments: { proof_id: "xvh_x" } })).code, "PAYMENT_REQUIRED");
+    assert.equal(body(await c.callTool({ name: "get_report_pdf", arguments: { proof_id: "xvh_x" } })).code, "PROOF_NOT_FOUND");
+    assert.equal(body(await c.callTool({ name: "certify_document", arguments: { sha256: sha("after-revoke") } })).code, "PAYMENT_REQUIRED");
     // legacy store file (no expires_at, no operator_log) still loads
     const raw = JSON.parse(await fs.readFile(path.join(tmp, "unchanged", "subscriptions.json"), "utf8"));
     for (const s of raw.subscriptions) delete s.expires_at;
