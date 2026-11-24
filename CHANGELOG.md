@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 (not published)
+
+### Public texts
+- `llms.txt`, `docs/TOOLS.md` and `llms-full.txt`: the PDF report languages are given as French and English, not "24 EU languages".
+- README, `llms.txt` and `llms-full.txt`: the hosted XVcache MCP server is described as planned ("will timestamp"); it is not deployed yet.
+- AGENTS.md and `llms-full.txt`: "FreeTSA certificates are not qualified" becomes "FreeTSA timestamp tokens are not qualified".
+- CHANGELOG: the 0.3.0 open point on the PDF filename and its pointer to an internal note are removed.
+
 ## 0.3.1 — 2026-11-23
 
 ### Fixes
@@ -28,7 +36,6 @@
 - Product name **XVcache Coffre horodaté**; reserved for professionals; **published by RENO'LINE SARL, not on sale yet**. Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application. No payment can be made at this stage. No trial; cancellation (once sales open) effective at the end of the paid month.
 - Tool descriptions aligned on the legal review (E01–E16): `get_usage` is an informational counter; `get_offer` no longer says « sold »; inherited `reseller` / `needs_certified_witness` / `certifications_per_month` fields removed from the public schema; `request_upgrade` returns `BILLING_UNAVAILABLE` with no payment link until sales open (Stripe TEST links are not served in production); `certify_note` / `certify_batch` are free (FreeTSA by default, not qualified); `NOTICE` uses Sophie’s wording; site FAQ distinguishes local Markdown from hosted any-file fingerprints.
 - `get_report_pdf` is the preferred tool to re-issue the PDF report (not a certificate). `get_certificate_pdf` is kept as a deprecated alias for compatibility.
-- **Open point:** the on-disk / URL filename remains `certificat.pdf` (API names unchanged). A non-destructive proposal to also write `rapport.pdf` while still accepting `certificat.pdf` is in `PROPOSITION-NOM-RAPPORT.md`; it is not implemented in this release.
 - "prove/proof" claims replaced by "dated evidence"; "PDF certificate" becomes "PDF report"; no "soon"/"bientôt".
 - eIDAS cross-border recognition cited as art. 24a(6) (former art. 41(3) was deleted by Regulation (EU) 2024/1183); consolidated EUR-Lex link.
 - Data disclosure: the hosted server receives the fingerprint, an optional label and the IP address; never "only the hash".
