@@ -42,7 +42,7 @@ export type TrialSubscriptionParams = {
   /** Sandbox recette only: a Stripe test clock (clock_…) for the customer. */
   test_clock?: string;
 };
-export type TrialSubscriptionResult = { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number };
+export type TrialSubscriptionResult = { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number; /** Stripe `created` (epoch s), when known. */ created?: number };
 
 /** Mockable executor. The hosted V1 server wires none (no Stripe key on the server). */
 export interface StripeServerApi {
@@ -72,7 +72,8 @@ export type StepDone = (stepsDone: number) => Promise<void> | void;
 
 /** Error of a Stripe call: HTTP status (undefined = network error) and index of the step that failed in a chain. */
 export class StripeApiError extends Error {
-  constructor(message: string, readonly status?: number, readonly step: number = 0) {
+  /** `code`: Stripe's error.code when the executor has it (e.g. "invalid_canceled_subscription_fields"). */
+  constructor(message: string, readonly status?: number, readonly step: number = 0, readonly code?: string) {
     super(message);
     this.name = "StripeApiError";
   }
@@ -88,19 +89,52 @@ export class XvcacheMarkError extends StripeApiError {
     this.name = "XvcacheMarkError";
   }
 }
+/** "/v1/subscriptions/sub_123" → "/v1/subscriptions/:id" (the matrix form; object ids are not secrets but stay out of types). */
+export function normalizeStripePath(p: string): string {
+  return p.replace(/\/(sub|in|cs|cus|pm|pi|ch|re)_[A-Za-z0-9_]+/g, "/:id");
+}
+/**
+ * Julien 17h27: Stripe refused the request for lack of permission (HTTP 403) — the restricted key does not cover it.
+ * Never retried, never retried with another key; one deduplicated human action (fix_stripe_permission).
+ */
+export class StripePermissionError extends StripeApiError {
+  readonly nonTransient = true;
+  readonly stripeCode?: string;
+  constructor(readonly method: string, rawPath: string, stripeCode?: string) {
+    const p = normalizeStripePath(rawPath);
+    super(`Stripe permission denied (STRIPE_PERMISSION_DENIED) on ${method} ${p}: the restricted key lacks this permission`, 403, 0, "STRIPE_PERMISSION_DENIED");
+    this.name = "StripePermissionError";
+    this.path = p;
+    this.stripeCode = stripeCode;
+  }
+  readonly path: string;
+}
 /** Recette phase 3: 429 (rate limit, test clock advancing) and 5xx / network errors are retried; any other 4xx is not. */
 export function isTransientStripeError(e: unknown): boolean {
-  if (e instanceof XvcacheMarkError) return false;
+  if (e instanceof XvcacheMarkError || e instanceof StripePermissionError) return false;
   const status = e instanceof StripeApiError ? e.status : (e as { status?: unknown })?.status;
   if (typeof status !== "number") return true;
   return status === 429 || status >= 500;
+}
+/**
+ * Post-recette f20104a (point 2): Stripe refused a change because the subscription is ALREADY canceled. Seen in the recette
+ * (P4G-stripe-appels.jsonl): POST /v1/subscriptions/:id → 400 invalid_request_error / invalid_canceled_subscription_fields
+ * « A canceled subscription can only update its cancellation_details and metadata. » Only that exact 400 counts: any other
+ * 4xx (unknown object, bad parameter, permission…) still goes to a human.
+ */
+export const STRIPE_ALREADY_CANCELED_CODES: readonly string[] = Object.freeze(["invalid_canceled_subscription_fields"]);
+export function stripeSaysAlreadyCanceled(e: unknown): boolean {
+  if (!(e instanceof StripeApiError) || e instanceof XvcacheMarkError || e.status !== 400) return false;
+  if (e.code) return STRIPE_ALREADY_CANCELED_CODES.includes(e.code);
+  return STRIPE_ALREADY_CANCELED_CODES.some((c) => new RegExp(`\\b${c}\\b`).test(e.message)) || /A canceled subscription can only update/i.test(e.message);
 }
 /** Runs a chain of requests from `fromStep`; a failure is rethrown as StripeApiError with its step index. */
 export async function runStripeSteps(send: (r: StripeRequest) => Promise<void>, reqs: readonly StripeRequest[], fromStep = 0, onStepDone?: StepDone): Promise<void> {
   for (let i = Math.max(0, fromStep); i < reqs.length; i++) {
     try { await send(reqs[i]); } catch (e) {
       const status = e instanceof StripeApiError ? e.status : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : undefined;
-      throw new StripeApiError(e instanceof Error ? e.message : String(e), status, i);
+      const code = e instanceof StripeApiError ? e.code : typeof (e as { code?: unknown })?.code === "string" ? (e as { code: string }).code : undefined;
+      throw new StripeApiError(e instanceof Error ? e.message : String(e), status, i, code);
     }
     await onStepDone?.(i + 1);
   }
@@ -178,15 +212,27 @@ export function cancelTrialSubscriptionRequest(subscription: string): StripeRequ
 }
 
 /** The complete list: anything else (refunds, payment links, customers, prices, portal…) is NOT granted to the key. */
-export const RESTRICTED_KEY_ENDPOINTS: readonly { method: string; path: string; permission: string; why: string }[] = Object.freeze([
-  { method: "POST", path: "/v1/checkout/sessions", permission: "Checkout Sessions: Write", why: "paid server sessions only: launch after the atomic reservation, Essentiel, trial conversion (trials no longer use Checkout)" },
-  { method: "POST", path: "/v1/customers", permission: "Customers: Write", why: "Julien 16h23: the customer of a trial created by the API (a subscription needs a customer); the server only ever creates (Stripe grants read/update with Write: accepted, never used)" },
-  { method: "POST", path: "/v1/subscriptions", permission: "Subscriptions: Write", why: "Julien 16h23: create the 14-day trial WITH cancel_at_period_end=true in the same request (no unprotected interval)" },
-  { method: "POST", path: "/v1/invoices/:id", permission: "Invoices: Write", why: "auto_advance=false on the draft invoice of a trial without consented conversion" },
-  { method: "POST", path: "/v1/invoices/:id/finalize", permission: "Invoices: Write", why: "finalise WITHOUT collection (auto_advance=false) so the invoice can be voided" },
-  { method: "POST", path: "/v1/invoices/:id/void", permission: "Invoices: Write", why: "void that invoice (no charge)" },
-  { method: "POST", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "cancel_at_period_end=true on every trial right after its creation (Julien 16h08: Stripe cancels it at J+14 without invoice, even with a card and the server down), and again when a card appears" },
-  { method: "DELETE", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "end a trial without charge (replaced by a paid session, or started outside the server)" },
+/**
+ * Every request the server can send, with the permission and the code that sends it (`used_by` = "file#symbol", checked by
+ * the tests and listed in docs/STRIPE-V1-PRODUCTION.md section 2 undecies). No GET anywhere: no Read permission is needed.
+ */
+export const RESTRICTED_KEY_ENDPOINTS: readonly { method: string; path: string; permission: string; why: string; used_by: readonly string[] }[] = Object.freeze([
+  { method: "POST", path: "/v1/checkout/sessions", permission: "Checkout Sessions: Write", why: "paid server sessions only: launch after the atomic reservation, Essentiel, trial conversion (trials no longer use Checkout)",
+    used_by: ["src/server-checkout.ts#createCheckoutSession", "src/server-checkout.ts#createConversionCheckout", "src/stripe-server-api.ts#checkoutSessionRequest"] },
+  { method: "POST", path: "/v1/customers", permission: "Customers: Write", why: "Julien 16h23: the customer of a trial created by the API (a subscription needs a customer); the server only ever creates (Stripe grants read/update with Write: accepted, never used)",
+    used_by: ["src/server-checkout.ts#createTrialSubscription", "src/stripe-server-api.ts#trialCustomerRequest"] },
+  { method: "POST", path: "/v1/subscriptions", permission: "Subscriptions: Write", why: "Julien 16h23: create the 14-day trial WITH cancel_at_period_end=true in the same request (no unprotected interval)",
+    used_by: ["src/server-checkout.ts#createTrialSubscription", "src/stripe-server-api.ts#trialSubscriptionRequest"] },
+  { method: "POST", path: "/v1/invoices/:id", permission: "Invoices: Write", why: "auto_advance=false on the draft invoice of a trial without consented conversion",
+    used_by: ["src/subscriptions.ts#void_trial_invoice", "src/stripe-webhook.ts#stopTrialInvoice", "src/stripe-server-api.ts#stopTrialInvoiceRequests"] },
+  { method: "POST", path: "/v1/invoices/:id/finalize", permission: "Invoices: Write", why: "finalise WITHOUT collection (auto_advance=false) so the invoice can be voided",
+    used_by: ["src/subscriptions.ts#void_trial_invoice", "src/stripe-webhook.ts#stopTrialInvoice", "src/stripe-server-api.ts#stopTrialInvoiceRequests"] },
+  { method: "POST", path: "/v1/invoices/:id/void", permission: "Invoices: Write", why: "void that invoice (no charge)",
+    used_by: ["src/subscriptions.ts#void_trial_invoice", "src/stripe-webhook.ts#stopTrialInvoice", "src/stripe-server-api.ts#stopTrialInvoiceRequests"] },
+  { method: "POST", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "cancel_at_period_end=true on a trial created by Checkout before 16h23 (Julien 16h08), and again when a card appears on a trial whose scheduled cancellation was removed",
+    used_by: ["src/subscriptions.ts#stop_trial_charges", "src/stripe-webhook.ts#stopTrialCharges", "src/stripe-server-api.ts#stopTrialChargesRequest"] },
+  { method: "DELETE", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "end a trial without charge (replaced by a paid subscription, Stripe answer without scheduled cancellation, or last step of the invoice stop chain)",
+    used_by: ["src/subscriptions.ts#cancel_trial_subscription", "src/stripe-webhook.ts#cancelTrialSubscription", "src/stripe-server-api.ts#cancelTrialSubscriptionRequest", "src/stripe-server-api.ts#stopTrialInvoiceRequests"] },
 ]);
 export const RESTRICTED_KEY_PERMISSIONS: Readonly<Record<string, "Write" | "Read" | "None">> = Object.freeze({
   "Checkout Sessions": "Write",

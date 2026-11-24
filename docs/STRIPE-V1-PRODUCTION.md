@@ -202,6 +202,90 @@ Chaque requête porte une `Idempotency-Key` dérivée d'une clé `xvtrial_…` t
   - aucun exécuteur HTTP n'est branché en V1 : sans lui, `request_upgrade(trial)` répond « indisponible » et rien n'est créé ;
   - les permissions minimales doivent être vérifiées avec une vraie `rk_` avant la production.
 
+### 2 undecies. Matrice de la clé restreinte (post-recette f20104a, Oracle / Julien 17h18) — conception, aucune clé créée
+
+Source unique dans le code : `RESTRICTED_KEY_ENDPOINTS` (`src/stripe-server-api.ts`, champ `used_by`, vérifié par le test P5 de `v1-post-recette-f20104a`). Chaque ligne nomme le fichier et le symbole qui envoie la requête.
+
+| Endpoint | Droit | Code qui l'utilise | Encore actif pour… |
+|---|---|---|---|
+| `POST /v1/checkout/sessions` | Checkout Sessions: Write | `src/server-checkout.ts#createCheckoutSession`, `src/server-checkout.ts#createConversionCheckout`, `src/stripe-server-api.ts#checkoutSessionRequest` | Sessions payantes : lancement (après réservation), Essentiel, conversion d'un essai. Plus aucun essai. |
+| `POST /v1/customers` | Customers: Write | `src/server-checkout.ts#createTrialSubscription`, `src/stripe-server-api.ts#trialCustomerRequest` | Création du client d'un essai (Julien 16h23). |
+| `POST /v1/subscriptions` | Subscriptions: Write | `src/server-checkout.ts#createTrialSubscription`, `src/stripe-server-api.ts#trialSubscriptionRequest` | Création de l'essai avec `cancel_at_period_end=true`. |
+| `POST /v1/subscriptions/:id` | Subscriptions: Write | `src/subscriptions.ts#stop_trial_charges`, `src/stripe-webhook.ts#stopTrialCharges`, `src/stripe-server-api.ts#stopTrialChargesRequest` | Remettre `cancel_at_period_end=true` : essai ancien (Checkout) pas encore programmé, ou carte ajoutée sur un essai dont l'annulation a été retirée (« Ne pas annuler »). |
+| `DELETE /v1/subscriptions/:id` | Subscriptions: Write | `src/subscriptions.ts#cancel_trial_subscription`, `src/stripe-webhook.ts#cancelTrialSubscription`, `src/stripe-server-api.ts#cancelTrialSubscriptionRequest`, `src/stripe-server-api.ts#stopTrialInvoiceRequests` | Essai remplacé par l'abonnement payé (conversion) ; réponse de Stripe sans annulation programmée ; dernière étape de la chaîne d'arrêt d'une facture. |
+| `POST /v1/invoices/:id` | Invoices: Write | `src/subscriptions.ts#void_trial_invoice`, `src/stripe-webhook.ts#stopTrialInvoice`, `src/stripe-server-api.ts#stopTrialInvoiceRequests` | Voir ci-dessous (chaîne d'arrêt d'une facture d'essai). |
+| `POST /v1/invoices/:id/finalize` | Invoices: Write | idem | idem |
+| `POST /v1/invoices/:id/void` | Invoices: Write | idem | idem |
+
+**Lectures : aucune lecture n'est nécessaire.** Le serveur n'envoie aucun GET. L'état vient des webhooks signés, et `/checkout/done` lit l'état local. Aucun droit Read n'est donc demandé. Les écritures ci-dessus incluent de toute façon la lecture des mêmes objets chez Stripe : elle est acceptée, mais jamais utilisée. À noter : les appels `POST /v1/checkout/sessions/:id/expire` du journal de recette ont été faits par le banc de Mochi pour accélérer l'expiration, **pas par le serveur**. Aucun code du serveur n'appelle cet endpoint.
+
+**Invoices: Write (le droit sensible) : sert-il encore ?** Un seul chemin du serveur l'utilise : l'action `void_trial_invoice`. Elle est créée par `invoice.created` (montant > 0) sur un abonnement d'**essai** jamais payé, environ 1 h avant que Stripe finalise la facture et prélève. Elle déroule `auto_advance=false` → `finalize` (sans encaissement) → `void` → `DELETE` de l'abonnement.
+- **Essai créé par l'API avec `cancel_at_period_end=true` (cas normal depuis 16h23)** : Stripe annule l'essai à sa fin **sans facture** (recette C1, C1bis, C1b, C2 et C3client : une seule facture à 0 €, aucune facture finale). `invoice.created` avec un montant n'arrive jamais : **Invoices: Write ne sert pas**. Une carte ajoutée ne change rien : TC2 et TC7 ne déclenchent plus de facture.
+- **Chemins encore actifs** (exceptionnels) :
+  1. Quelqu'un clique « Ne pas annuler » (Dashboard ou API), personne ne traite la garde URGENTE avant la fin de l'essai, et aucune carte n'arrive pour ré-armer l'annulation. Stripe crée alors la facture de renouvellement, et `void_trial_invoice` est la dernière protection automatique.
+  2. Un essai ancien créé par Checkout (avant 16h23) dont l'annulation n'a jamais été confirmée. Aucun n'existe en production : la vente n'a jamais été ouverte. Il n'en existe que dans le bac à sable.
+  3. Stripe répond sans annulation programmée et le `DELETE` immédiat échoue jusqu'à la fin de l'essai.
+- **Proposition (non appliquée)** : **retirer Invoices: Write** de la clé de production. Il n'y a pas de demi-mesure : Stripe ne permet pas de limiter ce droit à certaines factures ou à `void`. Sans ce droit, `void_trial_invoice` échoue en 403, ce qui donne une action humaine URGENTE avec une alerte, due dans l'heure. Conditions préalables :
+  - (a) aucun essai ancien ouvert, ce qui est déjà le cas en production ;
+  - (b) une recette qui montre qu'un `DELETE /v1/subscriptions/:id` (`invoice_now=false`, `prorate=false`) seul, envoyé pendant l'heure où la facture de fin d'essai est encore brouillon, empêche le prélèvement. La spécification Stripe dit seulement que l'annulation « stops automatic collection of all finalized invoices ». Elle ne dit rien d'une facture encore brouillon. Ce n'est donc **pas prouvé**. Si c'est prouvé, la chaîne devient `DELETE` seul, sous Subscriptions: Write.
+- **Ce qu'on perdrait** : dans les cas 1 à 3, l'arrêt automatique de la facture brouillon. Le seul filet resterait alors un humain dans l'heure. Sinon, et si (b) n'est pas prouvé, Stripe prélève et il faut un remboursement manuel. On perdrait aussi la reprise void/429 éprouvée en recette (phases a2c2716 et 08be631). On gagnerait une clé qui ne peut ni finaliser, ni annuler, ni modifier aucune facture du compte.
+- **Recommandation** : garder Invoices: Write pour l'ouverture, avec une revue à J+30. Le retirer dès que (b) est prouvé en recette, sinon après une période sans aucune action `void_trial_invoice`.
+
+### 2 duodecies. Configurer la clé restreinte rk_test (Julien 24/11 17h27) — bac à sable uniquement
+
+**Décision de Julien (17h27)** : une clé restreinte `rk_test` est autorisée **dans le bac à sable uniquement**, avec Checkout Sessions, Customers, Subscriptions et Invoices en écriture. Rien sur les remboursements, les virements ni les réglages. **C'est Julien qui crée la clé et la saisit dans un champ sécurisé.** Le code ne crée aucune clé et n'appelle pas Stripe pour la créer.
+
+**Configuration**
+- La clé va **uniquement** dans une variable d'environnement : `XVCACHE_STRIPE_RESTRICTED_KEY=rk_test_…`. `STRIPE_RESTRICTED_KEY` est accepté comme alias. On la saisit dans le champ masqué de l'hébergeur, ou dans le gestionnaire de secrets de la préproduction.
+- La clé ne doit **jamais** apparaître dans le chat, Obsidian, git (y compris `.env` commité), les notes, les journaux ni les captures. Le code ne l'affiche jamais : les messages la remplacent par `rk_test_***`.
+- `XVCACHE_STRIPE_KEY_MODE=restricted` (facultatif) impose le mode restreint : sans clé restreinte, le serveur refuse alors de démarrer.
+- **Aucun repli** : dès qu'une clé restreinte est configurée, le produit n'utilise jamais une clé complète (`sk_…`), ni en secours ni après une erreur. L'exécuteur (`stripeHttpServerApi`, `src/stripe-key-config.ts`) est construit avec cette seule clé et refuse une `sk_`.
+- **Refus au démarrage** (`xvcache-remote` sort avec le code 2, diagnostic sans la clé, `STRIPE_KEY_CONFIG_REFUSED`) dans ces cas :
+  - une `sk_` dans la variable restreinte (`not_restricted`) ;
+  - deux clés restreintes différentes (`ambiguous`) ;
+  - une clé complète présente ailleurs dans l'environnement (`full_key_present:<NOM>`, par exemple `XVCACHE_STRIPE_TEST_SECRET_KEY` ou la dérogation `sk_test` de la recette précédente) ;
+  - le mode restreint sans clé (`missing`) ;
+  - une `rk_live_` (`live_key_refused` : V1, bac à sable seulement).
+
+  → Pour la recette rk_test, il faut **retirer la sk_test et la dérogation `PREPROD_ACCEPTER_SK_TEST`** de l'environnement de la préproduction.
+- Le serveur hébergé V1 ne branche toujours aucun exécuteur. Le banc de Mochi utilise `stripeHttpServerApi` du produit avec la clé rk_test, au lieu de son propre exécuteur.
+
+**Permission refusée (403)**
+- Stripe répond 403 : l'erreur est typée `StripePermissionError`, code **`STRIPE_PERMISSION_DENIED`**, et le chemin est normalisé (`POST /v1/subscriptions/:id`). Elle n'est **jamais relancée**, ni avec une autre clé.
+- Une **seule** action humaine `fix_stripe_permission` est ouverte par endpoint : priorité haute, non urgente, `needs_human`. Les refus suivants ne font qu'incrémenter `occurrences`. Une seule alerte part, sans la clé.
+- Essai : rien n'est créé, l'intention passe « failed » (jamais « pending » ni rejouée), le pairing est refusé. Le client reçoit `BILLING_UNAVAILABLE` dans sa langue, non relançable, avec `stripe_error: "STRIPE_PERMISSION_DENIED"`.
+- Session payante : la réservation de lancement est libérée tout de suite, aucune session n'est créée, la réponse est non relançable.
+- Action préventive (arrêt d'un essai, annulation, chaîne de facture) : pas de relance. L'action elle-même passe à un humain et reste URGENTE, parce qu'un essai pourrait être prélevé. L'action de permission n'est pas dupliquée.
+- Aucun état local incohérent : rien n'est marqué « fait » sur un refus.
+
+**Cas à rejouer par Mochi (post-recette f20104a + clé rk_test)**. Bac à sable uniquement, préproduction isolée. Aucune clé live, aucune clé dans les notes.
+
+Clé rk_test créée et saisie par Julien. `XVCACHE_STRIPE_RESTRICTED_KEY` est seule dans l'environnement : ni sk_test ni dérogation.
+
+1. **Démarrage**
+   - avec la rk_test seule : la ligne « restricted key accepted » s'affiche, sans la clé ;
+   - avec rk_test + sk_test (ou une sk_ dans la variable restreinte) : refus de démarrer, code 2, diagnostic sans la clé.
+2. **Recette complète avec la rk_test** : rejouer tous les cas avec la vraie rk_test, au lieu de la sk_test. Tout doit répondre 200, sans aucune erreur de permission.
+   - C1, C1bis, C1b, C2, C3client, R2, O4, O1 (9d), O5/R4, EMAIL_REQUIRED ;
+   - session de lancement, session Essentiel, conversion ;
+   - chaîne d'arrêt d'une facture (cas « Ne pas annuler » laissé jusqu'à la fin d'essai, carte présente), qui exerce Invoices: Write ;
+   - DELETE d'un essai.
+3. **Test de refus de permission** : faire un appel hors périmètre avec la rk_test (par exemple une requête `POST /v1/refunds` du banc, ou l'endpoint d'un droit non coché).
+   - Attendu : 403 → `STRIPE_PERMISSION_DENIED`, aucune relance, une seule action `fix_stripe_permission`, une alerte, aucune clé dans les journaux.
+   - Variante produit : retirer temporairement Customers: Write de la rk_test et lancer un essai. Attendu : `BILLING_UNAVAILABLE`, `stripe_error: "STRIPE_PERMISSION_DENIED"`, rien de créé, intention « failed », une seule action même après deux essais. Remettre ensuite le droit.
+4. **C1bis (convergence)** : réponse perdue, horloge avancée au-delà de la fin d'essai pendant la coupure, puis redémarrage.
+   - Attendu : `customer.subscription.deleted` appliqué (`status:canceled`, plus `stale_ignored`), base locale `canceled`, `certify_hash` → `TRIAL_EXPIRED`.
+5. **Échéance sans `deleted`** : relais coupé, horloge à fin d'essai + 1 jour.
+   - Attendu : `certify_hash` → `TRIAL_EXPIRED` ; `get_subscription` → `canceled` et `pdf_access_until` = fin d'essai + 90 jours ; PDF d'une preuve antérieure → ok.
+   - Relais relancé : rien ne change.
+6. **Carte ajoutée après l'annulation** (comme C1/C2 : relais relancé après l'avance d'horloge).
+   - Attendu : 400 `invalid_canceled_subscription_fields` → action close `stripe_already_canceled`, **aucune alerte « a human must »**.
+   - À relever aussi : la réponse exacte de Stripe à un `DELETE` sur un abonnement déjà annulé (non observée à ce jour).
+7. **Reprise sur le nouveau chemin de création** (TC7 bis) : le proxy renvoie 429 (puis 503) sur `POST /v1/subscriptions` après la création du client, puis il laisse passer.
+   - Attendu : `TRIAL_PENDING`, rejeu avec la même Idempotency-Key (`idempotent-replayed=true` sur le client), 1 client / 1 abonnement, clé envoyée.
+8. **Langue** : LAUNCH_SEATS_FULL (lancement complet, et conversion de lancement complète) et vente fermée (R3 sans clé), en fr puis en en. Attendu : `message_localized` dans la langue du client, `message_en` conservé.
+9. **Invoices: Write** (section 2 undecies, condition b) : essai, « Ne pas annuler », carte, avance jusqu'à la facture brouillon de fin d'essai, puis **DELETE seul** de l'abonnement pendant l'heure du brouillon. Relever si la facture est encore finalisée ou prélevée. Ce résultat décide si Invoices: Write peut être retiré.
+
 ### 2 nonies. Protocole de recette pour Mochi (bac à sable dédié + horloge de test Stripe)
 
 **Révisé pour Julien 16h23** : avec la `sk_test` existante du bac à sable, **dans une préproduction isolée uniquement** (serveur local de la branche, jamais `mcp.xvcache.com` ni le VPS). La vérification des permissions minimales avec une `rk_` reste **obligatoire avant la production** (section 2). Les cas R1 à R4 ci-dessous valent pour les essais anciens ; les cas C1 et C2 couvrent les essais créés par l'API.

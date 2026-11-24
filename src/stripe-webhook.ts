@@ -4,7 +4,7 @@ import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, typ
 import { isPaidPlanId, type Billing, type CheckoutRequest, type CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
 import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC, PREVENTIVE_ACTIONS_AUTOMATIC, PRICE_INTERVAL_DEFAULT, LAUNCH_PLAN_ID } from "./v1-rules.js";
-import { StripeApiError, XvcacheMarkError, isTransientStripeError, type StripeServerApi, type StepDone } from "./stripe-server-api.js";
+import { StripeApiError, XvcacheMarkError, isTransientStripeError, stripeSaysAlreadyCanceled, StripePermissionError, type StripeServerApi, type StepDone } from "./stripe-server-api.js";
 export { XvcacheMarkError } from "./stripe-server-api.js";
 
 /**
@@ -507,15 +507,29 @@ async function runPreventive(a: OperatorAction, d: PreventiveDeps): Promise<void
       a.status = "executed";
       log({ ok: true, operator_action_executed: true, action: a.id, kind: a.kind, subscription: a.subscription, attempt: (a.attempts ?? 0) + 1 });
     } catch (e) {
+      // Post-recette f20104a (point 2): Stripe says the subscription is ALREADY canceled (card events delivered after the end of
+      // the trial) → nothing left to do: closed as already resolved, no alert — unless money was taken on it (then a human).
+      if (a.kind !== "void_trial_invoice" && stripeSaysAlreadyCanceled(e)) {
+        const closed = await d.store.closePreventiveAlreadyCanceled(a.id);
+        if (closed) {
+          Object.assign(a, closed);
+          log({ ok: true, operator_action_already_resolved: true, action: a.id, kind: a.kind, subscription: a.subscription, http_status: 400, stripe_code: "invalid_canceled_subscription_fields" });
+          return;
+        }
+      }
       const transient = isTransientStripeError(e);
       const status = e instanceof StripeApiError ? e.status : undefined;
       const unmarked = e instanceof XvcacheMarkError;
+      // Julien 17h27: missing permission of the restricted key → never retried; ONE deduplicated fix_stripe_permission action.
+      const denied = e instanceof StripePermissionError ? e : undefined;
+      if (denied) await d.store.recordStripePermissionDenied({ method: denied.method, path: denied.path, ...(a.subscription ? { subscription: a.subscription } : {}) }).catch(() => undefined);
       const step = e instanceof StripeApiError && !unmarked ? e.step : undefined;
       const u = await d.store.recordPreventiveAttempt(a.id, { ok: false, transient, error: unmarked ? "xvcache_mark_not_verified" : `${status ?? "network"}: ${e instanceof Error ? e.message : String(e)}`, ...(step !== undefined ? { step } : {}) });
       if (u) Object.assign(a, u);
       log({ ok: false, operator_action_retry: !u?.needs_human, action: a.id, kind: a.kind, subscription: a.subscription, http_status: status ?? null, step: step ?? null, attempts: u?.attempts, next_attempt_at: u?.next_attempt_at ?? null, needs_human: u?.needs_human === true, ...(unmarked ? { xvcache_mark: "not_verified" } : {}) });
       if (u?.needs_human) {
-        const why = unmarked ? "XVcache mark not verified on this Stripe object: the server made NO Stripe call (created outside XVcache, or data from an older version); check it in the Stripe Dashboard"
+        const why = denied ? `Stripe refused it for lack of permission (STRIPE_PERMISSION_DENIED on ${denied.method} ${denied.path}): the restricted key does not cover this call, not retried`
+          : unmarked ? "XVcache mark not verified on this Stripe object: the server made NO Stripe call (created outside XVcache, or data from an older version); check it in the Stripe Dashboard"
           : transient ? `retries exhausted after ${u.attempts} attempts (last: HTTP ${status ?? "network"})` : `Stripe refused it (HTTP ${status ?? "?"}, not retried)`;
         try { (d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] URGENT operator action ${a.kind} subscription=${a.subscription}${a.invoice ? ` invoice=${a.invoice}` : ""}: ${why}; a human must do it now in the Stripe Dashboard (xvcache-remote --billing-actions)`); } catch { /* never break */ }
       }

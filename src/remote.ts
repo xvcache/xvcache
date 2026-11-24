@@ -11,8 +11,9 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, type CheckoutDoneState } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
+import { StripePermissionError } from "./stripe-server-api.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
 import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, announceOperatorActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
@@ -164,7 +165,7 @@ function trialExpired(rec: SubscriptionRecord, lang?: string): ToolError {
   const fr = resolveLang(lang ?? rec.default_lang).lang === "fr";
   return { ...toolError("TRIAL_EXPIRED", fr ? t.fr : t.en, false,
     "Tell the human this sentence once. Do not retry and do not start a payment on your own. Free alternative: verify_document still works without a key.",
-    { expires_at: rec.expires_at, message_fr: t.fr, message_en: t.en, text_status: "draft, to be validated by Sophie" }), message_lang: fr ? "fr" : "en" };
+    { expires_at: rec.expires_at ?? rec.trial_end_at, message_fr: t.fr, message_en: t.en, text_status: "draft, to be validated by Sophie" }), message_lang: fr ? "fr" : "en" };
 }
 
 function hashInvalid(what: string): ToolError {
@@ -211,6 +212,13 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const ended = rec.status === "canceled" || opts.store.isTrialExpired(rec);
       if (ended && mode === "read" && opts.store.trialReadAllowed(rec)) return rec;
       if (ended) return trialExpired(rec, lang);
+    }
+    // Post-recette f20104a: a Stripe trial never paid that has ended (Stripe's deleted, or trial_end passed locally): no new
+    // proof (TRIAL_EXPIRED); reading (usage, PDFs of existing proofs) for TRIAL_PDF_ACCESS_DAYS after its end.
+    if (rec.stripe_trial && !rec.paid_at && rec.status === "canceled") {
+      if (mode === "read" && existingProofAccess(rec, clock()) !== "expired") return rec;
+      if (mode === "read") return accessEnded(rec);
+      return trialExpired(rec, lang);
     }
     if (rec.status !== "active" && rec.status !== "trialing") {
       return toolError("PAYMENT_REQUIRED", `The subscription is ${rec.status}.`, false, "Tell the human in one sentence that the subscription must be renewed; call present_to_client.", { next_tool: "present_to_client" });
@@ -437,8 +445,9 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}),
         subscribe_now: { confirmed: subscribe_now_confirmed === true, ...(typeof price_shown_eur_excl_vat === "number" ? { price_eur_excl_vat: price_shown_eur_excl_vat } : {}) } });
       if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
-      const unavailable = () => toolError("BILLING_UNAVAILABLE", "No payment page can be created right now.", true,
-        "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged; the trial ends by itself with no charge.");
+      const unavailable = () => toolError("BILLING_UNAVAILABLE", PAYMENT_PAGE_UNAVAILABLE_TEXTS.en, true,
+        "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged; the trial ends by itself with no charge.",
+        localizedMessage(PAYMENT_PAGE_UNAVAILABLE_TEXTS, a.default_lang));
       if (!isServerBilling(opts.billing)) {
         if (r.reservation_id) await opts.store.releaseReservationWithoutSession(r.reservation_id);
         return err(unavailable());
@@ -448,7 +457,9 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           ...(r.reservation_id ? { reservation_id: r.reservation_id } : {}), ...(r.customer ? { customer: r.customer } : {}), ...(r.consent_essentiel ? { consent_essentiel: true } : {}) });
         return json({ ok: true, plan_id: r.plan_id, checkout_url: s2.checkout_url, expires_at: s2.expires_at, ...(r.reservation_id ? { launch_seat: "reserved_until_payment_page_ends" } : {}),
           next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on Stripe, never in the conversation. The trial ends and billing starts at payment (a new paid subscription). Without payment the trial ends at the end of the 14 days with no charge.` });
-      } catch {
+      } catch (e) {
+        // Julien 17h27: a missing permission of the restricted key is not retried (the action is already queued for a human).
+        if (e instanceof StripePermissionError) return err({ ...unavailable(), retryable: false, stripe_error: "STRIPE_PERMISSION_DENIED" });
         return err(unavailable());
       }
     });
@@ -639,7 +650,8 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   }
   async function createTrialNow(pairing_code: string, email: string) {
     const out = await trialOutcome(await (opts.billing as ServerBilling).createTrial({ pairing_code, email }));
-    return out.state === "created" ? { state: "created" as const, ...(out.masked_email ? { masked_email: out.masked_email } : {}) } : { state: out.state };
+    return out.state === "created" ? { state: "created" as const, ...(out.masked_email ? { masked_email: out.masked_email } : {}) }
+      : out.state === "failed" && out.permission_denied ? { state: "failed" as const, permission_denied: true as const } : { state: out.state };
   }
   async function resumeTrials(): Promise<number> {
     if (!isServerBilling(opts.billing)) return 0;

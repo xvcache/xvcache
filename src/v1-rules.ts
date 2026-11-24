@@ -325,3 +325,46 @@ export const EMAIL_REQUIRED_TEXTS = Object.freeze({
   fr: "Pour démarrer l'essai, indiquez l'adresse e-mail à laquelle envoyer votre clé d'accès.",
   en: "To start the trial, give the email address where your access key should be sent.",
 });
+
+/**
+ * Post-recette f20104a (point 3, Oracle / Julien 17h18): messages that answered in English to a French client.
+ * The English text is the previous one (unchanged); `{max}` = number of launch seats. DRAFT — to be reviewed by Sophie.
+ */
+export const SEATS_FULL_TEXTS = Object.freeze({
+  /** request_upgrade(launch) when the 50 seats are taken. */
+  upgrade: Object.freeze({
+    fr: "Les {max} places au tarif de lancement sont toutes prises. Rien n'a été prélevé.",
+    en: "The {max} launch-price seats are all taken.",
+  }),
+  /** request_trial_conversion(launch) when the seats are taken. */
+  conversion: Object.freeze({
+    fr: "Les {max} places au tarif de lancement sont prises : le tarif de lancement ne peut pas continuer après l'essai.",
+    en: "The {max} launch seats are taken: the launch price cannot continue after the trial.",
+  }),
+  /** get_subscription(pairing_code): paid, but the seats were taken at that moment. */
+  paid_full: Object.freeze({
+    fr: "Le paiement a été reçu, mais les places au tarif de lancement étaient toutes prises à ce moment-là : aucune clé d'accès n'a été émise.",
+    en: "The payment was received, but the launch-price seats were all taken at that moment: no API key was issued.",
+  }),
+});
+/** request_upgrade while sales are not open (no billing, or no server sessions): BILLING_UNAVAILABLE. */
+export const SALES_NOT_OPEN_TEXTS = Object.freeze({
+  fr: "La souscription en ligne n'est pas encore ouverte : aucun paiement n'est possible pour l'instant. Rien n'a été prélevé.",
+  en: "Subscriptions cannot be paid yet: sales are not open.",
+});
+/** request_upgrade(trial): Stripe refused the creation (nothing exists). */
+export const TRIAL_NOT_CREATED_TEXTS = Object.freeze({
+  fr: "L'essai n'a pas pu être créé : rien n'a été créé et rien n'a été prélevé.",
+  en: "The trial could not be created: nothing was created and nothing was charged.",
+});
+/** request_trial_conversion when no payment page can be created. */
+export const PAYMENT_PAGE_UNAVAILABLE_TEXTS = Object.freeze({
+  fr: "Aucune page de paiement ne peut être créée pour le moment. Rien n'a été prélevé.",
+  en: "No payment page can be created right now.",
+});
+/** Message fields in the client's language (fr when fr, English otherwise; message_en always kept). */
+export function localizedMessage(t: { fr: string; en: string }, lang: string | undefined, vars: Record<string, string> = {}): { message_localized: string; message_lang: "fr" | "en"; message_en: string } {
+  const fill = (x: string) => x.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
+  const fr = (lang ?? "").toLowerCase().startsWith("fr");
+  return { message_localized: fill(fr ? t.fr : t.en), message_lang: fr ? "fr" : "en", message_en: fill(t.en) };
+}

@@ -221,7 +221,8 @@ test("2) paid while the launch seats are full: no key, get_subscription says LAU
     const s = await store.getSubscription({ pairing_code: l.code });
     assert.ok("code" in s);
     assert.equal(s.code, "LAUNCH_SEATS_FULL");
-    assert.match(String(s.message_localized), /payment was received/i);
+    assert.match(String(s.message_en), /payment was received/i); // post-recette f20104a: message_localized is in the client language
+    assert.match(String(s.message_localized), /paiement a été reçu|payment was received/i);
     assert.match(String(s.next_action), /do not pay again/i);
     assert.doesNotMatch(String(s.next_action), /finish checkout|wait/i);
     const viaTool = await tool(srv.url, "get_subscription", { pairing_code: l.code });

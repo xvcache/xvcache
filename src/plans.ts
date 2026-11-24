@@ -3,7 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage } from "./v1-rules.js";
+import { StripePermissionError } from "./stripe-server-api.js";
+import { redactStripeSecrets } from "./stripe-key-config.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -282,7 +284,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
    * Julien 16h23: a trial is created DIRECTLY by the API, born with its cancellation at J+14 (no Checkout page). The key
    * link is delivered by the caller (never returned here).
    */
-  createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled" }>;
+  createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled"; permission_denied?: true }>;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
@@ -302,9 +304,9 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   }
   const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt };
   const billing = deps.billing ?? DISABLED_BILLING;
-  const unavailable = () => toolError("BILLING_UNAVAILABLE", "Subscriptions cannot be paid yet: sales are not open.", false,
+  const unavailable = () => toolError("BILLING_UNAVAILABLE", SALES_NOT_OPEN_TEXTS.en, false,
       "Tell the human in one sentence that online subscription is not open yet (no payment can be made at this stage) and that nothing was charged. Do not ask anything else. Free tools (verify_document, local journal) remain available.",
-      { checkout_url: null, consent, payment_live: false });
+      { checkout_url: null, consent, payment_live: false, ...localizedMessage(SALES_NOT_OPEN_TEXTS, pres.lang) });
   if (!billing.live) {
     return unavailable();
   }
@@ -313,9 +315,9 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   if ((plan.id === LAUNCH_PLAN_ID || input.trial === true) && billing.serverSessions !== true) {
     return unavailable();
   }
-  const seatsFull = (max: number) => toolError("LAUNCH_SEATS_FULL", `The ${max} launch-price seats are all taken.`, false,
+  const seatsFull = (max: number) => toolError("LAUNCH_SEATS_FULL", SEATS_FULL_TEXTS.upgrade.en.replace("{max}", String(max)), false,
     `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
-    { checkout_url: null, consent, launch_seats: { max, available: 0 }, next_tool: "present_to_client", launch_availability: launchAvailabilityText(pres.lang) });
+    { checkout_url: null, consent, launch_seats: { max, available: 0 }, next_tool: "present_to_client", launch_availability: launchAvailabilityText(pres.lang), ...localizedMessage(SEATS_FULL_TEXTS.upgrade, pres.lang, { max: String(max) }) });
   // Julien 24/11 15h54: a launch TRIAL is allowed even when the seats are taken (it reserves none); the price is decided at
   // the paid subscription (request_trial_conversion: €19 if a seat is free, else €29 with explicit consent, else no charge).
   let launchSeatsFullNow: boolean | undefined;
@@ -346,8 +348,8 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
     const launchNotice = launchTrial ? { launch_price_guaranteed: false, launch_price_notice_localized: launchTrialNotice(pres.lang), ...(launchSeatsFullNow !== undefined ? { launch_seats_full_now: launchSeatsFullNow } : {}) } : {};
     let out: Awaited<ReturnType<NonNullable<typeof deps.createTrial>>>;
     try { out = await deps.createTrial(pairing_code, trialEmail); } catch {
-      return toolError("BILLING_UNAVAILABLE", "The trial could not be created: nothing was created and nothing was charged.", false,
-        "Tell the human in one sentence that the trial cannot start right now and that nothing was created or charged.", { checkout_url: null, consent });
+      return toolError("BILLING_UNAVAILABLE", TRIAL_NOT_CREATED_TEXTS.en, false,
+        "Tell the human in one sentence that the trial cannot start right now and that nothing was created or charged.", { checkout_url: null, consent, ...localizedMessage(TRIAL_NOT_CREATED_TEXTS, pres.lang) });
     }
     if (out.state === "pending") {
       return toolError("TRIAL_PENDING", "Stripe has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).", true,
@@ -355,8 +357,9 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
         { checkout_url: null, pairing_code, consent, trial: true });
     }
     if (out.state !== "created") {
-      return toolError("BILLING_UNAVAILABLE", "The trial could not be created: nothing was created and nothing was charged.", false,
-        "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent });
+      return toolError("BILLING_UNAVAILABLE", TRIAL_NOT_CREATED_TEXTS.en, false,
+        "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent, ...localizedMessage(TRIAL_NOT_CREATED_TEXTS, pres.lang),
+          ...("permission_denied" in out && out.permission_denied ? { stripe_error: "STRIPE_PERMISSION_DENIED" } : {}) });
     }
     const masked = out.masked_email ?? "";
     const started = (pres.lang === "fr" ? TRIAL_STARTED_TEXTS.fr : TRIAL_STARTED_TEXTS.en).replace("{email}", masked || (pres.lang === "fr" ? "votre adresse e-mail" : "your email address"));
@@ -401,7 +404,13 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       ...(plan.id === LAUNCH_PLAN_ID ? { launch_availability: launchAvailabilityText(pres.lang) } : {}),
     };
   } catch (e) {
-    return toolError("BILLING_UNAVAILABLE", `Checkout could not be created: ${e instanceof Error ? e.message : String(e)}`, true,
+    // Julien 17h27: a missing permission of the restricted key is never retried; no internal detail and no secret in the answer.
+    if (e instanceof StripePermissionError) {
+      return toolError("BILLING_UNAVAILABLE", PAYMENT_PAGE_UNAVAILABLE_TEXTS.en, false,
+        "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged. Do not retry: the operator has been notified.",
+        { checkout_url: null, consent, stripe_error: "STRIPE_PERMISSION_DENIED", ...localizedMessage(PAYMENT_PAGE_UNAVAILABLE_TEXTS, pres.lang) });
+    }
+    return toolError("BILLING_UNAVAILABLE", redactStripeSecrets(`Checkout could not be created: ${e instanceof Error ? e.message : String(e)}`), true,
       "Retry request_upgrade once in a minute with the same consent_quote. Do not ask the human again.", { checkout_url: null, consent });
   }
 }

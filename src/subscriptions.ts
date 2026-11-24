@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -52,6 +52,8 @@ export type SubscriptionRecord = {
   /** J-3 check (customer.subscription.trial_will_end) found no launch seat: offer €29 with consent, else end without charge. */
   trial_end_seats_full_at?: string;
   trial_end_at?: string;
+  /** Post-recette f20104a: the Stripe trial passed its trial_end before Stripe's deleted arrived → ended locally (never revived). */
+  trial_ended_locally_at?: string;
   /** BH3: explicit consent to continue at Essentiel €29 after a launch trial without seat (a human switches the price). */
   essentiel_consent?: { quote: string; at: string };
   /** request_trial_conversion: when the customer asked to continue (the card is added on Stripe only after this check). */
@@ -226,7 +228,9 @@ export type OperatorActionKind =
   | "past_due_follow_up"
   | "deactivate_launch_payment_link"
   | "reactivate_launch_payment_link"
-  | "send_key_link";
+  | "send_key_link"
+  /** Julien 17h27: Stripe answered 403 — the restricted key lacks a permission (one action per endpoint, deduplicated). */
+  | "fix_stripe_permission";
 export type OperatorAction = {
   id: string;
   at: string;
@@ -240,7 +244,9 @@ export type OperatorAction = {
     /** Julien 16h23: a trial creation was never confirmed by Stripe within the Idempotency-Key window: a human checks Stripe. */
     | "trial_creation_unconfirmed"
     /** Recette phase 3 (9d): money collected on a checkout / subscription the price check rejected. */
-    | "payment_rejected";
+    | "payment_rejected"
+    /** Julien 17h27: STRIPE_PERMISSION_DENIED (HTTP 403) with the restricted key. */
+    | "stripe_permission_denied";
   priority: "urgent" | "high" | "normal";
   owner: string;
   /** Deadline: for trial_end_seats_full, the END OF THE TRIAL (after it Stripe charges automatically). */
@@ -271,6 +277,10 @@ export type OperatorAction = {
   next_attempt_at?: string;
   /** stopTrialInvoice chain: steps already done (the retry starts at the step that failed). */
   steps_done?: number;
+  /** fix_stripe_permission: the refused endpoint ("POST /v1/customers"), never a key. */
+  endpoint?: string;
+  /** fix_stripe_permission: how many requests Stripe refused since the action was opened (no new action, no new alert). */
+  occurrences?: number;
   /** Retries exhausted or non-transient error: a human must do it now (urgent); the server no longer calls Stripe. */
   needs_human?: boolean;
 };
@@ -526,6 +536,68 @@ export class SubscriptionStore {
   }
 
   /**
+   * Julien 17h27: Stripe refused a request for lack of permission (403) — ONE open human action per endpoint (deduplicated,
+   * priority high, never retried by the server). `created` tells the caller whether to alert (first time only).
+   */
+  recordStripePermissionDenied(o: { method: string; path: string; subscription?: string }): Promise<{ action: OperatorAction; created: boolean }> {
+    return this.tx((data) => {
+      const endpoint = `${o.method} ${o.path}`;
+      const open = (data.operator_actions ?? []).find((x) => x.kind === "fix_stripe_permission" && x.endpoint === endpoint && (x.status === "pending" || x.status === "in_progress"));
+      if (open) { open.occurrences = (open.occurrences ?? 1) + 1; return { action: { ...open }, created: false }; }
+      const a = this.pushAction(data, { kind: "fix_stripe_permission", reason: "stripe_permission_denied", priority: "high", needs_human: true, endpoint, occurrences: 1,
+        options: ["check the restricted key permissions in the Stripe Dashboard (Developers → API keys), never paste the key anywhere", "if the endpoint is out of the V1 scope, keep it refused and report the call"],
+        event_id: `stripe_permission:${endpoint}`, ...(o.subscription ? { subscription: o.subscription } : {}) });
+      return { action: { ...a }, created: true };
+    });
+  }
+
+  /**
+   * Post-recette f20104a (point 2): Stripe answered 400 invalid_canceled_subscription_fields — the subscription is ALREADY
+   * canceled. The action is closed as already resolved (no human, no alert), and the local state converges to canceled.
+   * Returns undefined (→ the usual failure path, urgent human) when money was taken on that subscription.
+   */
+  closePreventiveAlreadyCanceled(id: string): Promise<OperatorAction | undefined> {
+    return this.tx((data) => {
+      const a = (data.operator_actions ?? []).find((x) => x.id === id);
+      if (!a || !a.subscription) return undefined;
+      const sub = a.subscription;
+      const st = data.stripe_subs?.[sub];
+      if (st?.charged || st?.charged_without_consent) return undefined;
+      if ((data.operator_actions ?? []).some((x) => x.subscription === sub && x.kind === "refund_and_cancel")) return undefined;
+      const now = this.now();
+      const nowIso = now.toISOString();
+      for (const x of data.operator_actions ?? []) {
+        if (x.subscription !== sub || (x.status !== "pending" && x.status !== "in_progress") || x.kind === "refund_and_cancel") continue;
+        if (!["stop_trial_charges", "cancel_trial_subscription", "trial_guard_violation", "void_trial_invoice"].includes(x.kind)) continue;
+        x.status = "executed"; x.done_at = nowIso; x.closed_by = "stripe_already_canceled";
+        delete x.next_attempt_at; delete x.error;
+      }
+      if (a.status !== "executed") { a.status = "executed"; a.done_at = nowIso; a.closed_by = "stripe_already_canceled"; }
+      if (st) { st.status = "canceled"; st.cancel_scheduled = true; }
+      const rec = data.subscriptions.find((r) => r.stripe_subscription === sub);
+      if (rec && rec.stripe_trial && !rec.paid_at && rec.status === "trialing") {
+        rec.status = "canceled";
+        const end = rec.trial_end_at && Date.parse(rec.trial_end_at) < now.getTime() ? rec.trial_end_at : nowIso;
+        rec.ended_at ??= end;
+      }
+      return { ...a };
+    });
+  }
+
+  /**
+   * Post-recette f20104a (point 1): a Stripe trial (never paid) whose trial_end is passed has ended, even if Stripe's
+   * customer.subscription.deleted has not arrived yet: no new proof, PDFs for TRIAL_PDF_ACCESS_DAYS from trial_end.
+   */
+  private endTrialLocallyIfDue(rec: SubscriptionRecord): boolean {
+    if (!rec.stripe_trial || rec.paid_at || rec.status !== "trialing" || !rec.trial_end_at) return false;
+    if (this.now().getTime() < Date.parse(rec.trial_end_at)) return false;
+    rec.status = "canceled";
+    rec.ended_at = rec.trial_end_at;
+    rec.trial_ended_locally_at = this.now().toISOString();
+    return true;
+  }
+
+  /**
    * Preventive actions whose (re)try time has come (not executed, not handed to a human). `startup`: also the ones never
    * attempted or interrupted (process stopped in the middle of a chain), whatever their next_attempt_at — reconciliation.
    * Otherwise a never-attempted action is only taken when older than `staleMs` (its webhook did not run it).
@@ -634,7 +706,7 @@ export class SubscriptionStore {
    * response (cancel_at_period_end=true, trialing); then the key is minted and its one-time link queued. Otherwise no key:
    * the subscription is cancelled at once (preventive action, urgent) and a human is alerted. Idempotent.
    */
-  completeTrialCreation(id: string, res: { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number }): Promise<
+  completeTrialCreation(id: string, res: { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number; created?: number }): Promise<
     | { ok: true; already?: boolean; delivery?: PendingKeyDelivery; masked_email?: string; operator_actions: OperatorAction[] }
     | { ok: false; operator_actions: OperatorAction[] }> {
     return this.tx(async (data) => {
@@ -655,14 +727,20 @@ export class SubscriptionStore {
         return { ok: false as const, operator_actions: [{ ...a }] };
       }
       c.state = "created";
-      subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? Math.floor(Date.parse(nowIso) / 1000), customer: res.customer,
+      // Post-recette f20104a (C1bis): the local state is dated by STRIPE (subscription created), never by the replay time, so
+      // events created after the subscription (deleted, « Ne pas annuler »…) are never judged stale.
+      subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? res.created ?? 0, customer: res.customer,
         trial_origin: true, cancel_scheduled: prev?.cancel_confirmed_once && prev.cancel_scheduled === false ? false : true, cancel_confirmed_once: true };
       const email = c.email ?? "";
       delete c.email;
       const api_key = newSecret("xvc_", 32);
-      const rec = this.newRecord(api_key, { plan_id: c.plan_id, quota: null, status: "trialing", default_lang: c.lang });
+      // Stripe's deleted may have arrived BEFORE the (replayed) response: the key is then born ended, never "trialing".
+      const alreadyCanceled = prev?.status === "canceled";
+      const rec = this.newRecord(api_key, { plan_id: c.plan_id, quota: null, status: alreadyCanceled ? "canceled" : "trialing", default_lang: c.lang });
       rec.stripe_customer = res.customer; rec.stripe_subscription = res.subscription; rec.stripe_trial = true;
+      if (alreadyCanceled) rec.ended_at = prev!.at > 0 ? new Date(prev!.at * 1000).toISOString() : nowIso;
       if (typeof res.trial_end === "number") rec.trial_end_at = new Date(res.trial_end * 1000).toISOString();
+      this.endTrialLocallyIfDue(rec);
       if (isEmail(email)) rec.email = email;
       data.subscriptions.push(rec);
       if (p) { p.state = "active"; p.key_hash = rec.key_hash; }
@@ -1177,6 +1255,7 @@ export class SubscriptionStore {
     return this.tx((data) => {
       const rec = data.subscriptions.find((s) => s.key_hash === h);
       if (!rec) return null;
+      this.endTrialLocallyIfDue(rec);
       // Retrocompatible: a past_due/canceled record stored without ended_at starts its window now (persisted once).
       if ((rec.status === "past_due" || rec.status === "canceled") && !rec.ended_at) {
         rec.ended_at = this.now().toISOString();
@@ -1359,10 +1438,14 @@ export class SubscriptionStore {
       const byCustomer = (id?: string) => (id ? data.subscriptions.filter((r) => r.stripe_customer === id) : []);
       const setSubStatus = (subId: string, status: SubscriptionStatus, at: number, customer?: string, force = false): boolean => {
         const cur = subs[subId];
-        if (cur && !force && cur.at > at) return false; // stale event
+        // Post-recette f20104a (point 1): Stripe never revives a canceled subscription, so "canceled" always converges, whatever
+        // the order of delivery or a later local timestamp (late replay of the creation). Any other status keeps the order rule.
+        if (cur && !force && cur.at > at && status !== "canceled") return false; // stale event
         if (cur && cur.status === "canceled" && status !== "canceled" && !force) return false; // canceled is final
-        subs[subId] = { ...cur, status, at, customer: customer ?? cur?.customer }; // keep trial_origin / charged / price_ids
+        subs[subId] = { ...cur, status, at: Math.max(at, cur?.at ?? 0), customer: customer ?? cur?.customer }; // keep trial_origin / charged / price_ids
         const rec = bySub(subId);
+        // A Stripe trial already ended locally (trial_end passed) is never revived by a late or out-of-order event.
+        if (rec && status !== "canceled" && (rec.trial_ended_locally_at || (rec.stripe_trial && !rec.paid_at && rec.status === "canceled"))) return true;
         // Oracle phase 3 (point 3): a trial Stripe charged without consent stays ENDED for XVcache whatever Stripe says next.
         if (rec && subs[subId].charged_without_consent && status !== "canceled") return true;
         if (rec) {
@@ -1782,6 +1865,7 @@ export class SubscriptionStore {
 
   private view(rec: SubscriptionRecord, data?: StoreFile): SubscriptionView {
     this.rollPeriod(rec);
+    this.endTrialLocallyIfDue(rec);
     return {
       ok: true,
       status: rec.status,
@@ -1867,9 +1951,9 @@ export class SubscriptionStore {
       if (this.seatsUsed(data) >= max) {
         rec.conversion_requested_at = nowIso;
         rec.trial_end_seats_full_at ??= nowIso;
-        return toolError("LAUNCH_SEATS_FULL", `The ${max} launch seats are taken: the launch price cannot continue after the trial.`, false,
+        return toolError("LAUNCH_SEATS_FULL", SEATS_FULL_TEXTS.conversion.en.replace("{max}", String(max)), false,
           "Tell the human in two sentences: the launch price is full, so nothing will be charged at the end of the trial unless they choose the Essentiel plan at €29 excl. VAT / month (otherwise no charge: the trial simply ends). If they explicitly accept €29, call request_trial_conversion with choice=\"essentiel\", human_confirmed=true and their words in consent_quote (the notice and « M’abonner maintenant » at €29 then follow).",
-          { max, ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}) });
+          { max, ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}), ...localizedMessage(SEATS_FULL_TEXTS.conversion, rec.default_lang, { max: String(max) }) });
       }
       const need = confirmation(LAUNCH_PLAN_ID);
       if (need) return need;
@@ -1958,9 +2042,9 @@ export class SubscriptionStore {
       const p = data.pairings.find((x) => x.code_hash === hashSecret(q.pairing_code!.trim()));
       if (!p) return toolError("PAIRING_EXPIRED", "Unknown or expired pairing code.", false, "Call present_to_client again, then request_upgrade after the human's consent.", { next_tool: "present_to_client" });
       if (p.state === "seats_full") {
-        return toolError("LAUNCH_SEATS_FULL", "The payment was received, but the launch-price seats were all taken at that moment: no API key was issued.", false,
+        return toolError("LAUNCH_SEATS_FULL", SEATS_FULL_TEXTS.paid_full.en, false,
           "Tell the human in two sentences: the payment was received but the launch price was already full; the operator will refund it and cancel the subscription (no automatic switch to another price). Nothing to do now, and do not pay again. Do not ask anything.",
-          { payment_received: true, api_key: null, operator_review: "refund_and_cancel" });
+          { payment_received: true, api_key: null, operator_review: "refund_and_cancel", ...localizedMessage(SEATS_FULL_TEXTS.paid_full, p.lang) });
       }
       if (p.state === "trial_refused") {
         // Point 2 (recette 2 ter): not "NOT_PAID_YET" — the trial was refused (card collected / Stripe end behaviour).

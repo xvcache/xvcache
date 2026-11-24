@@ -13,6 +13,7 @@ import { isTestPaymentLink } from "./stripe-webhook.js";
 import type { Billing } from "./plans.js";
 import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-price-table.js";
 import { runOperatorCommand } from "./operator-keys.js";
+import { stripeKeyStartupCheck } from "./stripe-key-config.js";
 
 /**
  * Hosted XVcache MCP server (Streamable HTTP, hash-only). Local use only for now (L3):
@@ -37,6 +38,12 @@ import { runOperatorCommand } from "./operator-keys.js";
  * Trial keys (see operator-keys.ts): `--create-trial-key [--days 14] [--quota 30] [--note text]`, `--revoke-key <id>`, `--list-keys`; billing actions (recette fixes 2–4): `--billing-actions`, `--mark-billing-action <act_…> [--failed text]`.
  */
 loadLocalEnv();
+// Julien 17h27: restricted Stripe key — refuse an ambiguous configuration or a full key in restricted mode (never shown).
+{
+  const k = stripeKeyStartupCheck(process.env);
+  for (const l of k.lines) process.stderr.write(l + "\n");
+  if (k.exit_code !== null) process.exit(k.exit_code);
+}
 const env = process.env;
 const dataDir = path.resolve(env.XVCACHE_REMOTE_DATA || path.join(os.homedir(), ".xvcache-remote"));
 const operatorAlert = (m: string) => process.stderr.write(`[xvcache][operator-alert] ${new Date().toISOString()} ${m}\n`);

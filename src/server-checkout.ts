@@ -10,7 +10,7 @@ import { checkoutRef, checkoutRefFromCodeHash, hashSecret, type SubscriptionStor
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import type { PriceTable, PriceTableEntry } from "./stripe-price-table.js";
 import { EXPECTED_CURRENCY, PRICE_INTERVAL_DEFAULT, V1_PLAN_PRICES } from "./v1-rules.js";
-import { checkoutExpiresAt, isTransientStripeError, type StripeServerApi } from "./stripe-server-api.js";
+import { checkoutExpiresAt, isTransientStripeError, StripePermissionError, type StripeServerApi } from "./stripe-server-api.js";
 
 export type ConversionCheckoutRequest = {
   key_hash: string; plan_id: string; trial_subscription: string; lang: string;
@@ -20,7 +20,7 @@ export type ConversionCheckoutRequest = {
 export type TrialCreationOutcome =
   | { state: "created"; delivery?: PendingKeyDelivery; masked_email?: string; operator_actions: OperatorAction[] }
   | { state: "pending" }
-  | { state: "failed" }
+  | { state: "failed"; permission_denied?: true; operator_actions?: OperatorAction[] }
   | { state: "refused_unscheduled"; operator_actions: OperatorAction[] };
 export interface ServerBilling extends Billing {
   readonly serverSessions: true;
@@ -44,12 +44,24 @@ export function planPrice(table: PriceTable, plan_id: string): PriceTableEntry &
 
 export function serverCheckoutBilling(o: { api: StripeServerApi; store: SubscriptionStore; priceTable: PriceTable; publicBaseUrl: string; now?: () => Date;
   /** Sandbox recette only (Julien 16h23 protocol): customers of new trials are created on this Stripe test clock. */
-  testClock?: string }): ServerBilling {
+  testClock?: string;
+  /** Julien 17h27: alert for a missing permission of the restricted key (once per endpoint; never contains a key). */
+  onOperatorAlert?: (m: string) => void }): ServerBilling {
   const now = o.now ?? (() => new Date());
   const base = o.publicBaseUrl.replace(/\/+$/, "");
   // Oracle phase 3 (point 4): Stripe substitutes {CHECKOUT_SESSION_ID}; /checkout/done shows that session's known state.
   const urls = { success_url: `${base}/checkout/done?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${base}/checkout/cancel` };
   const iso = (sec: number) => new Date(sec * 1000).toISOString();
+  /** Julien 17h27: 403 → ONE deduplicated human action (high, not urgent: nothing was created, no money at stake) + one alert. */
+  const permissionDenied = async (e: StripePermissionError): Promise<OperatorAction[]> => {
+    const { action, created } = await o.store.recordStripePermissionDenied({ method: e.method, path: e.path });
+    if (created) {
+      try {
+        (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] operator action ${action.id} fix_stripe_permission (STRIPE_PERMISSION_DENIED) ${action.endpoint}: the restricted Stripe key lacks this permission; nothing was created, nothing is retried. A human checks the key permissions in the Stripe Dashboard (xvcache-remote --billing-actions). The key is never shown.`);
+      } catch { /* alerting never breaks billing */ }
+    }
+    return created ? [action] : [];
+  };
   /** One attempt (first call or replay): the SAME Idempotency-Key, so Stripe never creates a second customer / subscription. */
   const attempt = async (c: TrialCreationRecord & { email?: string }): Promise<TrialCreationOutcome> => {
     try {
@@ -61,6 +73,7 @@ export function serverCheckoutBilling(o: { api: StripeServerApi; store: Subscrip
     } catch (e) {
       const transient = isTransientStripeError(e);
       await o.store.failTrialCreation(c.id, { transient, error: e instanceof Error ? e.message : String(e) });
+      if (e instanceof StripePermissionError) return { state: "failed", permission_denied: true, operator_actions: await permissionDenied(e) };
       return transient ? { state: "pending" } : { state: "failed" };
     }
   };
@@ -105,6 +118,7 @@ export function serverCheckoutBilling(o: { api: StripeServerApi; store: Subscrip
         return { checkout_url: s.url, expires_at: iso(s.expires_at), pairing_code: req.pairing_code };
       } catch (e) {
         if (info.reservation_id) await o.store.releaseReservationWithoutSession(info.reservation_id);
+        if (e instanceof StripePermissionError) await permissionDenied(e);
         throw e;
       }
     },
@@ -125,6 +139,7 @@ export function serverCheckoutBilling(o: { api: StripeServerApi; store: Subscrip
         return { checkout_url: s.url, expires_at: iso(s.expires_at) };
       } catch (e) {
         if (req.reservation_id) await o.store.releaseReservationWithoutSession(req.reservation_id);
+        if (e instanceof StripePermissionError) await permissionDenied(e);
         throw e;
       }
     },

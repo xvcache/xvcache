@@ -213,7 +213,7 @@ test("A1 : mécanisme choisi = cancel_at_period_end=true sur l'abonnement d'essa
   assert.equal(f["subscription_data[trial_settings][end_behavior][missing_payment_method]"], "cancel");
   const ep = RESTRICTED_KEY_ENDPOINTS.find((e) => e.method === "POST" && e.path === "/v1/subscriptions/:id")!;
   assert.equal(ep.permission, "Subscriptions: Write");
-  assert.match(ep.why, /every trial/);
+  assert.match(ep.why, /trial created by Checkout before 16h23/); // post-recette f20104a: API trials are born scheduled
   assert.equal(RESTRICTED_KEY_PERMISSIONS.Subscriptions, "Write");
   assert.equal(RESTRICTED_KEY_PERMISSIONS.Customers, "Write", "Julien 16h23: trials are created by the API (customer first)");
   assert.ok(TRIAL_CANCEL_CONFIRM_MS > 0 && TRIAL_CANCEL_CONFIRM_MS <= 2 * 3600e3);
