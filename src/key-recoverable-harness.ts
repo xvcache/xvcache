@@ -56,7 +56,7 @@ const mailer: Mailer = {
   },
 };
 
-const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { keyDeliveryTtlMs: 24 * 3600e3 });
+const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any", keyDeliveryTtlMs: 24 * 3600e3 });
 const witness = new HostedWitness({ dataDir, tsa, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
 const keyDelivery = new KeyDeliveryService({
   store,
@@ -71,7 +71,7 @@ const srv = await startRemoteServer({
   dataDir,
   port: 0,
   host: "127.0.0.1",
-  billing: paymentLinkBilling("https://buy.stripe.com/test_xxxxxxxx"),
+  billing: { ...paymentLinkBilling("https://buy.stripe.com/test_xxxxxxxx")!, serverSessions: true }, // legacy harness (see v1-arbitrages-oracle.test.ts)
   stripeWebhookSecret: secret,
   billingTestMode: true,
   billingLog: () => {},

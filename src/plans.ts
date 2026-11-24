@@ -254,11 +254,13 @@ export function presentToClient(input: PresentInput = {}, flags: { trialLive?: b
   };
 }
 
-export type CheckoutRequest = { plan_id: string; lang: Lang; email?: string; consent_quote: string; consent_at: string; pairing_code?: string };
+export type CheckoutRequest = { plan_id: string; lang: Lang; email?: string; consent_quote: string; consent_at: string; pairing_code?: string; trial?: boolean };
 export type CheckoutResult = { checkout_url: string; expires_at: string; pairing_code?: string };
 /** Billing provider: Stripe Checkout lives in L4. Until then the default provider is disabled. */
 export interface Billing {
   readonly live: boolean;
+  /** Arbitrages (a)(b)(d): Checkout Sessions created by the server (reservation, own prices). Launch and trials need it. */
+  readonly serverSessions?: boolean;
   createCheckout(req: CheckoutRequest): Promise<CheckoutResult>;
 }
 export const DISABLED_BILLING: Billing = {
@@ -266,13 +268,13 @@ export const DISABLED_BILLING: Billing = {
   async createCheckout() { throw new Error("billing disabled"); },
 };
 
-export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: boolean; consent_quote?: string; email?: string };
+export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: boolean; consent_quote?: string; email?: string; trial?: boolean };
 
 /** request_upgrade: refuses without explicit consent; never charges; returns a Checkout URL from the billing provider. */
 export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   billing?: Billing;
   /** Hosted: creates the pairing; for launch the seat check and the creation are one atomic step (Oracle 1). */
-  pairingCode?: () => string | { launch_seats_full: true; max: number } | Promise<string | { launch_seats_full: true; max: number }>;
+  pairingCode?: () => PairingMade | Promise<PairingMade>;
   allowTestCheckout?: boolean;
   /** V1: launch seats left (hosted store). When none is left, launch is refused before any payment link. */
   launchSeats?: () => Promise<{ max: number; held: number; available: number; overflow?: number }>;
@@ -301,6 +303,11 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   if (!billing.live) {
     return unavailable();
   }
+  // Arbitrages (b)(d) — Julien 24/11 14h02: the capped launch price and the trials are never sold through a reusable public
+  // link: only through a Checkout Session created by the server (short reservation for launch, no card for trials).
+  if ((plan.id === LAUNCH_PLAN_ID || input.trial === true) && billing.serverSessions !== true) {
+    return unavailable();
+  }
   const seatsFull = (max: number) => toolError("LAUNCH_SEATS_FULL", `The ${max} launch-price seats are all taken.`, false,
     `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
     { checkout_url: null, consent, launch_seats: { max, available: 0 }, next_tool: "present_to_client", launch_availability: launchAvailabilityText(pres.lang) });
@@ -309,10 +316,14 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
     if (seats.available <= 0) return seatsFull(seats.max);
   }
   const made = deps.pairingCode ? await deps.pairingCode() : undefined;
+  if (made && typeof made === "object" && "rate_limited" in made) {
+    return toolError("RATE_LIMITED", "Too many trials were started in the last hour.", true,
+      "Tell the human in one sentence that trials are temporarily limited and to try again later; nothing was charged.", { retry_after_seconds: made.retry_after_seconds });
+  }
   if (made && typeof made === "object") return seatsFull(made.max);
   const pairing_code = made;
   try {
-    const r = await billing.createCheckout({ plan_id: plan.id, lang: pres.lang, email: input.email, consent_quote: consent.quote, consent_at: consent.at, pairing_code });
+    const r = await billing.createCheckout({ plan_id: plan.id, lang: pres.lang, email: input.email, consent_quote: consent.quote, consent_at: consent.at, pairing_code, ...(input.trial ? { trial: true } : {}) });
     const url = r.checkout_url || "";
     const isTestLink = /^https:\/\/buy\.stripe\.com\/test_/.test(url) || /checkout\.stripe\.com\/.*cs_test_/.test(url);
     if (!url || (isTestLink && deps.allowTestCheckout !== true)) {
@@ -327,7 +338,11 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       consent,
       what_happens_next_localized: null,
       next_tool: "get_subscription",
-      next_action: "Give checkout_url to the human. After payment, call get_subscription(pairing_code) until status is active or trialing. The access key is NEVER given in this conversation: it is sent to the payer's email as a one-time, time-limited link. Do not ask the human for anything.",
+      ...(input.trial ? { trial: true } : {}),
+      next_action: (input.trial
+        ? "Give checkout_url to the human: a 14-day trial WITHOUT any card; it ends by itself with no charge. "
+        : "Give checkout_url to the human (payment page valid about 30 minutes). ")
+        + "After it, call get_subscription(pairing_code) until status is active or trialing. The access key is NEVER given in this conversation: it is sent to the payer's email as a one-time, time-limited link. Do not ask the human for anything.",
       ...(plan.id === LAUNCH_PLAN_ID ? { launch_availability: launchAvailabilityText(pres.lang) } : {}),
     };
   } catch (e) {
@@ -337,6 +352,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
 }
 
 export type { ToolError };
+export type PairingMade = string | { launch_seats_full: true; max: number } | { rate_limited: true; retry_after_seconds: number };
 
 export type RecommendInput = {
   needs_qualified_timestamp?: boolean;

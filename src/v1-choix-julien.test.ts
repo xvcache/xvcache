@@ -21,8 +21,15 @@ import { runOperatorCommand } from "./operator-keys.js";
 import {
   FULL_SEATS_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_CONVERSION_FULL_POLICY, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT,
   BILLING_ACTIONS_AUTOMATIC, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, TRIAL_STRIPE_REQUIREMENTS, LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION, LAUNCH_SEAT_RELEASE_POLICY, KEY_DELIVERY_CHANNEL, KEY_LINK_RESEND,
-  launchSeatReleased, LAUNCH_AVAILABILITY_TEXTS,
+  launchSeatReleased, LAUNCH_AVAILABILITY_TEXTS, TRIAL_WILL_END_POLICY,
 } from "./v1-rules.js";
+
+/**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = JSON.parse(readFileSync(path.join(ROOT, "test", "fixtures", "stripe-sandbox-2026-11-24", "events.json"), "utf8")).events as Record<string, any>;
@@ -94,7 +101,7 @@ async function setup(name: string, o: SetupOpts = {}) {
   const dataDir = path.join(tmp, name);
   await fs.mkdir(dataDir, { recursive: true });
   const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), o.now, {
-    launchSeatsMax: o.launchSeatsMax, ...(o.keyEmail === false ? {} : { keyDeliveryTtlMs: 24 * 3600e3 }),
+    checkoutOrigin: "legacy_any" as const, launchSeatsMax: o.launchSeatsMax, ...(o.keyEmail === false ? {} : { keyDeliveryTtlMs: 24 * 3600e3 }),
     ...(o.hold !== undefined ? { launchSeatHold: o.hold } : {}), ...(o.owner ? { operatorOwner: o.owner } : {}),
     ...(o.conversionHold !== undefined ? { conversionSeatHold: o.conversionHold } : {}),
   });
@@ -104,9 +111,9 @@ async function setup(name: string, o: SetupOpts = {}) {
   const deliveries: PendingKeyDelivery[] = [];
   const keyDelivery = o.keyEmail === false ? undefined : ({ deliver: (d: PendingKeyDelivery) => { deliveries.push(d); }, setPublicBaseUrl: () => {}, resume: async () => {} } as any);
   const srv = await startRemoteServer({
-    store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true,
+    store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true,
     billingLog: (l) => logs.push(l), stripePriceTable: TABLE, onOperatorAlert: (m) => alerts.push(m), keyDelivery,
-    billingActions: o.actions, billingActionsAutomatic: o.automatic, stripePortalUrl: o.portalUrl,
+    billingActions: o.actions, billingActionsAutomatic: o.automatic,
   });
   return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, alerts, deliveries, dataDir };
 }
@@ -230,7 +237,7 @@ test("D3: if email key delivery is off, the key is not lost silently: operator a
 
 // ---------------------------------------------------------------- Décision 1 / Oracle 1 : empêcher le 51e paiement
 test("D1/Oracle 1: request_upgrade availability check is atomic — 10 concurrent requests for the last seat with the hold enabled give exactly ONE payment link", async () => {
-  assert.equal(LAUNCH_SEAT_HOLD_DURING_CHECKOUT, false, "hold during checkout = question to Julien, off by default");
+  assert.equal(LAUNCH_SEAT_HOLD_DURING_CHECKOUT, true, "arbitrage (a), Julien 24/11 14h02: short reservation at the explicit payment");
   const x = await setup("d1-hold", { launchSeatsMax: 1, hold: true });
   try {
     const calls = Array.from({ length: 10 }, () => tool(x.srv.url, "request_upgrade", { plan_id: "launch", human_confirmed: true, consent_quote: "Oui", lang: "fr" }));
@@ -238,8 +245,8 @@ test("D1/Oracle 1: request_upgrade availability check is atomic — 10 concurren
     assert.equal(res.filter((r) => r.ok === true && r.checkout_url).length, 1, JSON.stringify(res.map((r) => r.code ?? r.ok)));
     assert.equal(res.filter((r) => r.code === "LAUNCH_SEATS_FULL").length, 9);
   } finally { await x.srv.close(); }
-  // Without the hold (current default), only PAID seats count: several links can be handed out for the last seat.
-  const y = await setup("d1-nohold", { launchSeatsMax: 1 });
+  // Without the hold (store option off; no longer the default), only PAID seats count.
+  const y = await setup("d1-nohold", { launchSeatsMax: 1, hold: false });
   try {
     const res = await Promise.all(Array.from({ length: 3 }, () => tool(y.srv.url, "request_upgrade", { plan_id: "launch", human_confirmed: true, consent_quote: "Oui", lang: "fr" })));
     assert.equal(res.filter((r) => r.ok === true).length, 3);
@@ -273,9 +280,9 @@ test("D1/Oracle 1: when the 50th seat is taken, an URGENT 'deactivate launch pay
   } finally { await x.srv.close(); }
 });
 
-test("D1: a payment that still went through while full → URGENT human review (first stop the next charges, then refund+cancel OR Essentiel €29 with consent); never executed, even with automatic actions on", async () => {
+test("D1 (+ Julien 24/11 14h02): a payment that still went through while full → URGENT human review: stop the next charges, then refund + cancel — never an automatic switch to €29; never executed, even with automatic actions on", async () => {
   assert.equal(FULL_SEATS_POLICY, "human_review");
-  assert.deepEqual([...PAID_WITHOUT_SEAT_OPTIONS], ["stop_future_charges", "refund_and_cancel", "offer_essentiel_with_consent"]);
+  assert.deepEqual([...PAID_WITHOUT_SEAT_OPTIONS], ["stop_future_charges", "refund_and_cancel"]);
   assert.equal(BILLING_ACTIONS_AUTOMATIC, false);
   const calls: string[] = [];
   const actions: StripeBillingActions = {
@@ -293,22 +300,22 @@ test("D1: a payment that still went through while full → URGENT human review (
     assert.equal(a.kind, "human_review_paid_without_seat");
     assert.equal(a.priority, "urgent");
     assert.equal(a.owner, "Julien");
-    assert.deepEqual(a.options, ["stop_future_charges", "refund_and_cancel", "offer_essentiel_with_consent"]);
+    assert.deepEqual(a.options, ["stop_future_charges", "refund_and_cancel"]);
     assert.ok(Date.parse(a.due_before!) > Date.now());
     assert.equal(a.status, "pending");
     assert.ok(!calls.includes("refund") && !calls.includes("switch") && !calls.includes("stop"), JSON.stringify(calls));
     const s = await x.store.getSubscription({ pairing_code: l.code });
     assert.ok("code" in s && s.code === "LAUNCH_SEATS_FULL");
-    assert.match(String(s.next_action), /refund|€29/);
-    assert.match(String(s.next_action), /consent/);
+    assert.match(String(s.next_action), /refund/);
+    assert.match(String(s.next_action), /no automatic switch/);
   } finally { await x.srv.close(); }
 });
 
 // ---------------------------------------------------------------- Décision 2 / Oracle 2 : contrôle AVANT J+14
-test("D2: trial_will_end (J-3) with the seats full → URGENT action due before the trial end: offer €29 with explicit consent, otherwise end the trial WITHOUT charge; never an automatic switch", async () => {
+test("D2 revised (arbitrage b, Julien 24/11 14h02): trial_will_end (J-3) with the seats full is INFORMATION only — no reservation, no action; the draft J+14 invoice of a trial is stopped (void_trial_invoice, urgent, 1 h); never an automatic switch", async () => {
   assert.equal(TRIAL_CONVERSION_FULL_POLICY, "offer_essentiel_with_consent_else_end_without_charge");
-  assert.deepEqual([...TRIAL_END_SEATS_FULL_OPTIONS], ["offer_essentiel_with_consent", "end_trial_without_charge"]);
   assert.equal(TRIAL_END_WITHOUT_CONSENT, "end_trial_without_charge");
+  assert.equal(TRIAL_WILL_END_POLICY, "information_only");
   const calls: string[] = [];
   const actions: StripeBillingActions = {
     async stopFutureCharges() { calls.push("stop"); }, async refundAndCancel() { calls.push("refund"); }, async endTrialWithoutCharge() { calls.push("end"); },
@@ -318,32 +325,22 @@ test("D2: trial_will_end (J-3) with the seats full → URGENT action due before 
   try {
     const t = await pairing(x.store);
     assert.equal((await post(x.hook, trialCheckout(t.ref, "sub_trial_j3"))).json.ok, true);
-    const tKey = await reveal(x.store, x.deliveries[0]);
     const w = await pairing(x.store);
     await post(x.hook, paidLaunchCheckout(w.ref, "sub_paid_last_seat"));
     const trialEnd = Math.floor(Date.now() / 1000) + 3 * 86400;
     const r = await post(x.hook, trialWillEnd("sub_trial_j3", trialEnd));
     assert.equal(r.status, 200);
-    const a = (await x.store.operatorActions()).find((z) => z.kind === "trial_end_seats_full")!;
-    assert.ok(a, "action queued at J-3");
-    assert.equal(a.priority, "urgent");
-    assert.equal(a.due_before, new Date(trialEnd * 1000).toISOString(), "deadline = end of the trial");
-    assert.deepEqual(a.options, ["offer_essentiel_with_consent", "end_trial_without_charge"]);
-    assert.equal(a.default_without_consent, "end_trial_without_charge");
-    assert.ok(x.alerts.some((m) => /trial_end_seats_full/.test(m) && /sub_trial_j3/.test(m)));
-    assert.deepEqual(calls.filter((c) => c === "switch" || c === "end"), [], "consent needed: never automatic");
-    const v = await tool(x.srv.url, "get_subscription", {}, tKey);
-    assert.equal(v.launch_seat, "not_available_at_trial_end");
-    assert.match(String(v.next_action), /€29/);
-    assert.match(String(v.next_action), /consent/i);
-    assert.match(String(v.next_action), /without (any )?charge|no charge/i);
-    // Last chance: the draft J+14 invoice (charged ~1 h later) → same action (no duplicate), flagged, 200 (no delay trick).
+    assert.equal((await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3").length, 0, "J-3: information only");
+    assert.equal((await x.store.launchSeats()).reserved, 0, "no reservation at J-3");
     const d = await post(x.hook, invoiceCreatedDraft("sub_trial_j3"));
     assert.equal(d.status, 200);
-    const all = (await x.store.operatorActions()).filter((z) => z.kind === "trial_end_seats_full");
-    assert.equal(all.length, 1);
-    assert.ok(all[0].last_chance_at, "flagged when the draft invoice appears");
-    assert.ok(x.alerts.some((m) => /invoice/i.test(m) && /sub_trial_j3/.test(m)));
+    const v = (await x.store.operatorActions()).filter((z) => z.subscription === "sub_trial_j3");
+    assert.equal(v.length, 1);
+    assert.equal(v[0].kind, "void_trial_invoice");
+    assert.equal(v[0].priority, "urgent");
+    assert.ok(Date.parse(v[0].due_before!) - Date.now() <= 3600e3 + 5000);
+    assert.ok(x.alerts.some((m) => /void_trial_invoice/.test(m) && /sub_trial_j3/.test(m)));
+    assert.deepEqual(calls.filter((c) => c !== "link"), [], "no switch, no refund, no end: nothing executed for the trial");
   } finally { await x.srv.close(); }
 });
 
@@ -355,7 +352,7 @@ test("D2: trial_will_end with a seat still available → no action, check record
     const r = await post(x.hook, trialWillEnd("sub_trial_ok", Math.floor(Date.now() / 1000) + 3 * 86400));
     assert.equal(r.status, 200);
     assert.equal((await x.store.operatorActions()).length, 0);
-    assert.ok(x.logs.some((l) => /trial_will_end:seat_available/.test(String(l.applied))));
+    assert.ok(x.logs.some((l) => /trial_will_end:info/.test(String(l.applied))));
   } finally { await x.srv.close(); }
 });
 
@@ -462,53 +459,27 @@ test("BH3 guard: a trial that collected a card, or whose Stripe end_behavior is 
   } finally { await x.srv.close(); }
 });
 
-test("BH3 flow: request_trial_conversion — a payment method is invited ONLY if a launch seat is free (atomic); full → Essentiel €29 offered, recorded only with explicit consent (human switch, never automatic); no answer → trial ends without charge", async () => {
-  const x = await setup("bh3-conversion", { launchSeatsMax: 1, portalUrl: "https://billing.stripe.com/p/login/test_FIXTURE" });
+test("BH3 flow revised (arbitrage b): request_trial_conversion never hands out a portal or a reusable link — without server Checkout Sessions it answers BILLING_UNAVAILABLE and releases the reservation; full → LAUNCH_SEATS_FULL (€29 only with consent, else no charge); no switch action is ever queued", async () => {
+  assert.equal(LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION, false, "no hold at J-3 / during the trial; the reservation happens at the click");
+  const x = await setup("bh3-conversion", { launchSeatsMax: 1 });
   try {
     const t = await pairing(x.store);
     await post(x.hook, trialCheckout(t.ref, "sub_conv_1"));
     const key = await reveal(x.store, x.deliveries[0]);
     const ok = await tool(x.srv.url, "request_trial_conversion", {}, key);
-    assert.equal(ok.ok, true, JSON.stringify(ok));
-    assert.equal(ok.launch_seat, "available");
-    assert.equal(ok.payment_method_url, "https://billing.stripe.com/p/login/test_FIXTURE");
-    assert.match(String(ok.next_action), /payment method/i);
-    // Someone pays the last seat → a second trial asking to convert is told it is full.
+    assert.equal(ok.code, "BILLING_UNAVAILABLE", JSON.stringify(ok));
+    assert.equal(ok.payment_method_url ?? null, null);
+    assert.equal((await x.store.launchSeats()).reserved, 0, "reservation released: no session exists");
     const w = await pairing(x.store);
     await post(x.hook, paidLaunchCheckout(w.ref, "sub_conv_paid"));
-    const t2 = await pairing(x.store);
-    await post(x.hook, trialCheckout(t2.ref, "sub_conv_2"));
-    const key2 = await reveal(x.store, x.deliveries[x.deliveries.length - 1]);
-    const full = await tool(x.srv.url, "request_trial_conversion", {}, key2);
+    const full = await tool(x.srv.url, "request_trial_conversion", {}, key);
     assert.equal(full.code, "LAUNCH_SEATS_FULL");
-    assert.equal(full.payment_method_url ?? null, null, "no card invited at the launch price");
     assert.match(String(full.next_action), /€29/);
-    assert.match(String(full.next_action), /without (any )?charge|no charge/i);
-    const noConsent = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel" }, key2);
-    assert.equal(noConsent.code, "CONSENT_REQUIRED");
-    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois" }, key2);
-    assert.equal(yes.ok, true, JSON.stringify(yes));
-    const sw = (await x.store.operatorActions()).find((z) => z.kind === "switch_to_essentiel_with_consent")!;
-    assert.ok(sw && sw.subscription === "sub_conv_2" && sw.consent_quote === "Oui, 29 € HT par mois");
-    assert.equal(sw.status, "pending", "a human switches the price in Stripe; never automatic");
-    assert.equal(yes.payment_method_url ?? null, null, "card only after the operator switched the price");
-  } finally { await x.srv.close(); }
-});
-
-test("BH3 flow with the conversion hold (question to Julien, off by default): the seat is held at the conversion request, the J+14 invoice takes no second seat, a later payer is refused before paying", async () => {
-  assert.equal(LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION, false);
-  const x = await setup("bh3-hold", { launchSeatsMax: 1, conversionHold: true });
-  try {
-    const t = await pairing(x.store);
-    await post(x.hook, trialCheckout(t.ref, "sub_hold_1"));
-    const key = await reveal(x.store, x.deliveries[0]);
-    assert.equal((await tool(x.srv.url, "request_trial_conversion", {}, key)).ok, true);
-    assert.equal((await x.store.launchSeats()).held, 1);
-    const up = await tool(x.srv.url, "request_upgrade", { plan_id: "launch", human_confirmed: true, consent_quote: "Oui", lang: "fr" });
-    assert.equal(up.code, "LAUNCH_SEATS_FULL", "no 2nd link once the trial holds the seat");
-    await post(x.hook, withSub("trial_card_invoice_paid_1900", "sub_hold_1"));
-    assert.equal((await x.store.launchSeats()).held, 1);
-    assert.equal((await x.store.operatorActions()).filter((a) => a.kind === "human_review_paid_without_seat").length, 0);
+    assert.match(String(full.next_action), /no charge/i);
+    assert.equal((await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel" }, key)).code, "CONSENT_REQUIRED");
+    const yes = await tool(x.srv.url, "request_trial_conversion", { choice: "essentiel", human_confirmed: true, consent_quote: "Oui, 29 € HT par mois" }, key);
+    assert.equal(yes.code, "BILLING_UNAVAILABLE");
+    assert.equal((await x.store.operatorActions()).filter((z) => z.kind === "switch_to_essentiel_with_consent").length, 0, "never a switch of the trial's price");
   } finally { await x.srv.close(); }
 });
 

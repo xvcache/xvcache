@@ -3,7 +3,8 @@ import type http from "node:http";
 import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, type OperatorAction, type PendingKeyDelivery, type SubscriptionStatus, type SubscriptionStore } from "./subscriptions.js";
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
-import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC } from "./v1-rules.js";
+import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC, PREVENTIVE_ACTIONS_AUTOMATIC, PRICE_INTERVAL_DEFAULT } from "./v1-rules.js";
+import type { StripeServerApi } from "./stripe-server-api.js";
 
 /**
  * L4 — Stripe billing for the hosted server, with no Stripe SDK and no Stripe secret key on the server:
@@ -23,6 +24,13 @@ export const STRIPE_WEBHOOK_PATH = "/stripe/webhook";
 export const SIGNATURE_TOLERANCE_S = 300;
 export const HANDLED_EVENTS = [
   "checkout.session.completed",
+  // Arbitrage (a): terminal states of a server Checkout Session — the ONLY way a launch reservation is released.
+  "checkout.session.expired",
+  "checkout.session.async_payment_failed",
+  "checkout.session.async_payment_succeeded",
+  // Recette 2 ter point 1: needed by the J-3 information and by the trial invoice stop (arbitrage e).
+  "customer.subscription.trial_will_end",
+  "invoice.created",
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
@@ -84,6 +92,10 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
   const created = Number(evt.created ?? 0);
   const o: Obj = evt.data?.object ?? {};
   switch (evt.type) {
+    case "checkout.session.expired":
+    case "checkout.session.async_payment_failed":
+      return { id, created, kind: "checkout_terminal", session: String(o.id ?? ""), state: evt.type === "checkout.session.expired" ? "expired" : "async_payment_failed" };
+    case "checkout.session.async_payment_succeeded":
     case "checkout.session.completed":
       return {
         id, created, kind: "checkout_completed", session: String(o.id ?? ""),
@@ -122,6 +134,7 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         id, created, kind: "invoice_created",
         subscription: idOf(o.subscription) ?? idOf(o.parent?.subscription_details?.subscription),
         customer: idOf(o.customer), amount_due: intOf(o.amount_due), billing_reason: typeof o.billing_reason === "string" ? o.billing_reason : undefined,
+        invoice: typeof o.id === "string" ? o.id : undefined,
       };
     case "charge.dispute.created":
       return { id, created, kind: "dispute", charge: idOf(o.charge), customer: idOf(o.customer) ?? idOf(o.charge?.customer) };
@@ -168,6 +181,27 @@ export type StripeBillingActions = {
 export type BillingActions = StripeBillingActions;
 /** Kinds that need no human choice nor customer consent; everything else is never executed by the server. */
 export const AUTOMATABLE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze(["deactivate_launch_payment_link", "reactivate_launch_payment_link"]);
+/** Arbitrage (e): prevent a charge (no money moves). Executed through StripeServerApi when wired; else human + alert. */
+export const PREVENTIVE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze(["void_trial_invoice", "stop_trial_charges", "cancel_trial_subscription"]);
+
+/**
+ * Arbitrage (d): a Stripe price seen on a subscription must keep the terms of the table (amount, currency, monthly).
+ * Only prices present in the table are checked (unknown prices are refused elsewhere, at checkout).
+ */
+export function subscriptionPriceTerms(o: Obj, table: PriceTable): { ok: true } | { ok: false; price_id: string; field: "amount" | "currency" | "interval" } {
+  const items = Array.isArray(o?.items?.data) ? o.items.data : [];
+  for (const it of items) {
+    const p = it?.price;
+    if (!p || typeof p !== "object" || typeof p.id !== "string") continue;
+    const e = table.entries.find((x) => x.price_id === p.id);
+    if (!e) continue;
+    if (typeof p.unit_amount === "number" && p.unit_amount !== e.amount) return { ok: false, price_id: p.id, field: "amount" };
+    if (typeof p.currency === "string" && p.currency.toLowerCase() !== e.currency.toLowerCase()) return { ok: false, price_id: p.id, field: "currency" };
+    const interval = p.recurring?.interval;
+    if (typeof interval === "string" && interval !== (e.interval ?? PRICE_INTERVAL_DEFAULT)) return { ok: false, price_id: p.id, field: "interval" };
+  }
+  return { ok: true };
+}
 
 /** HTTP handler for POST /stripe/webhook. Never logs secrets nor personal data (ids and types only). */
 export type StripeWebhookOptions = {
@@ -185,6 +219,11 @@ export type StripeWebhookOptions = {
   billingActionsAutomatic?: boolean;
   /** Operator alert (no personal data). Default: stderr. */
   onOperatorAlert?: (message: string) => void;
+  /**
+   * Arbitrage (c)/(e): restricted-key executor (mocked in tests, NOT wired in V1). When present, the actions that PREVENT a
+   * charge on a trial run at once (PREVENTIVE_ACTION_KINDS); refunds never.
+   */
+  stripeServerApi?: StripeServerApi;
 };
 
 export function resolveWebhookPriceTable(o: { priceTable?: PriceTable | PriceTableLoad; stripePriceTablePath?: string }): PriceTableLoad {
@@ -262,6 +301,15 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     norm.plan_id = check.plan_id;
     if (check.trial) norm.trial = true;
   }
+  if ((norm.kind === "subscription_status" || norm.kind === "trial_will_end") && entryTable.ok) {
+    const terms = subscriptionPriceTerms(evt.data?.object ?? {}, entryTable.table);
+    if (!terms.ok) {
+      log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason: "price_terms_mismatch", price_id: terms.price_id, field: terms.field });
+      try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`xvcache-billing URGENT price_terms_mismatch: Stripe price ${terms.price_id} (${terms.field}) differs from the price table; event ${evt.id} ignored, check the Stripe price`); } catch { /* never break the webhook */ }
+      reply(200, { ok: false, received: evt.id, rejected: true, reason: "price_terms_mismatch" });
+      return;
+    }
+  }
   if (norm.kind === "trial_will_end" && entryTable.ok) {
     const ids = itemPriceIds(evt.data?.object ?? {}) ?? [];
     const e = entryTable.table.entries.find((x) => x.price_id && ids.includes(x.price_id));
@@ -297,7 +345,8 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
  * the queue; Stripe still gets 200 since the event itself is recorded).
  */
 async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptions, log: WebhookLog, lastChance = false): Promise<void> {
-  const auto = (o.billingActionsAutomatic ?? BILLING_ACTIONS_AUTOMATIC) && !!o.billingActions && AUTOMATABLE_ACTION_KINDS.includes(a.kind);
+  const preventive = PREVENTIVE_ACTIONS_AUTOMATIC && !!o.stripeServerApi && PREVENTIVE_ACTION_KINDS.includes(a.kind) && !!a.subscription;
+  const auto = preventive || ((o.billingActionsAutomatic ?? BILLING_ACTIONS_AUTOMATIC) && !!o.billingActions && AUTOMATABLE_ACTION_KINDS.includes(a.kind));
   const msg = `xvcache-billing ${a.priority.toUpperCase()} operator action ${a.kind} (${a.reason}) for subscription ${a.subscription ?? "-"} customer ${a.customer ?? "-"} event ${evt.id} (${evt.type})`
     + `${lastChance ? " LAST CHANCE: draft invoice created, automatic charge in about 1 h" : ""}; owner ${a.owner}; due before ${a.due_before}`
     + `${a.options ? `; options ${a.options.join(" | ")}` : ""}${a.default_without_consent ? `; without explicit consent: ${a.default_without_consent}` : ""}`
@@ -306,7 +355,16 @@ async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptio
   try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(msg); } catch { /* alerting must not break the webhook */ }
   if (!auto || a.status !== "pending") return;
   try {
-    await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
+    if (preventive) {
+      const api = o.stripeServerApi!;
+      if (a.kind === "void_trial_invoice") {
+        if (!a.invoice) throw new Error("no invoice id");
+        await api.stopTrialInvoice(a.invoice, a.subscription!);
+      } else if (a.kind === "stop_trial_charges") await api.stopTrialCharges(a.subscription!);
+      else await api.cancelTrialSubscription(a.subscription!);
+    } else {
+      await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
+    }
     await o.store.markOperatorAction(a.id, { ok: true });
     a.status = "executed";
   } catch (e) {

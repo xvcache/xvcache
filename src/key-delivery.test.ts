@@ -12,6 +12,13 @@ import { signStripePayload, paymentLinkBilling, STRIPE_WEBHOOK_PATH } from "./st
 import { EXAMPLE_PRICE_TABLE, exampleCheckoutPayment } from "./stripe-price-table.js";
 import { KeyDeliveryService, cloudflareMailer, keyLinkEmail, type MailMessage, type Mailer, type FetchFn } from "./key-delivery.js";
 
+/**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
+
 const SECRET = "whsec_test_only_not_a_real_secret";
 const LINK = "https://buy.stripe.com/test_xxxxxxxx";
 let tmp: string;
@@ -31,12 +38,12 @@ async function post(hook: string, e: unknown) {
 async function setup(name: string, o: { mailer?: Mailer; ttlMs?: number; now?: () => Date } = {}) {
   const dataDir = path.join(tmp, name);
   const enabled = !!o.mailer;
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), o.now, enabled ? { keyDeliveryTtlMs: o.ttlMs ?? 24 * 3600e3 } : {});
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), o.now, { checkoutOrigin: "legacy_any" as const, ...(enabled ? { keyDeliveryTtlMs: o.ttlMs ?? 24 * 3600e3 } : {}) });
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   let base = "";
   const logs: Record<string, unknown>[] = [];
   const keyDelivery = o.mailer ? new KeyDeliveryService({ store, mailer: o.mailer, publicBaseUrl: () => base, retryDelaysMs: [0, 5, 5], log: (l) => logs.push(l) }) : undefined;
-  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: () => {}, keyDelivery, stripePriceTable: EXAMPLE_PRICE_TABLE });
+  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: () => {}, keyDelivery, stripePriceTable: EXAMPLE_PRICE_TABLE });
   base = srv.url.replace(/\/mcp$/, "");
   return { store, srv, hook: `${base}${STRIPE_WEBHOOK_PATH}`, base, keyDelivery, logs, dataDir };
 }
@@ -164,24 +171,20 @@ test("feature OFF by default: no email, no delivery record; checkout without ema
   } finally { await on.srv.close(); }
 });
 
-test("paid on the public link without AI pairing (website) and feature ON → key minted, delivered ONLY by the one-time link; canceled later → key refused", async () => {
+test("point 3 (Oracle arbitrages, Julien 24/11 14h02): paid on a public link without AI pairing (website) → NO key, NO email; the money becomes an URGENT human refund_and_cancel (never automatic)", async () => {
   const cap = capture();
-  const { srv, hook, keyDelivery } = await setup("website", { mailer: cap.mailer });
+  const { srv, hook, keyDelivery, store } = await setup("website", { mailer: cap.mailer });
   try {
     const r = await post(hook, evt("checkout.session.completed", { id: "cs_6", customer: "cus_6", subscription: "sub_6", payment_status: "paid", customer_details: { email: "pro@firm.example" }, locale: "en" , ...exampleCheckoutPayment() }));
     assert.equal(r.status, 200);
     await keyDelivery!.idle();
-    assert.equal(cap.sent.length, 1);
-    assert.match(cap.sent[0].subject, /one-time/);
-    const link = cap.sent[0].text.split("\n").find((l) => l.includes("/key/"))!;
-    const html = await (await fetch(link, { method: "POST" })).text();
-    const key = /<code>(xvc_[A-Za-z0-9_-]+)<\/code>/.exec(html)![1];
-    const c = new Client({ name: "c", version: "0" });
-    await c.connect(new StreamableHTTPClientTransport(new URL(srv.url), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
-    assert.equal(body(await c.callTool({ name: "get_usage", arguments: {} })).status, "active");
-    await post(hook, evt("customer.subscription.deleted", { id: "sub_6", customer: "cus_6", status: "canceled" }));
-    assert.equal(body(await c.callTool({ name: "get_usage", arguments: {} })).code, "PAYMENT_REQUIRED");
-    await c.close();
+    assert.equal(cap.sent.length, 0, "no key email for a checkout reference unknown to the database");
+    assert.equal((await store.listKeys()).length, 0, "no key minted");
+    const acts = (await store.operatorActions()).filter((x) => x.subscription === "sub_6");
+    assert.equal(acts.length, 1);
+    assert.equal(acts[0].kind, "refund_and_cancel");
+    assert.equal(acts[0].priority, "urgent");
+    assert.equal(acts[0].status, "pending", "never executed automatically");
   } finally { await srv.close(); }
 });
 

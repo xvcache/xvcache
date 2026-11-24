@@ -11,6 +11,13 @@ import { startRemoteServer } from "./remote.js";
 import { verifyStripeSignature, signStripePayload, normalizeStripeEvent, paymentLinkBilling, STRIPE_WEBHOOK_PATH } from "./stripe-webhook.js";
 import { EXAMPLE_PRICE_TABLE, exampleCheckoutPayment } from "./stripe-price-table.js";
 
+/**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
+
 const SECRET = "whsec_test_only_not_a_real_secret";
 const LINK = "https://buy.stripe.com/test_xxxxxxxx";
 let tmp: string;
@@ -22,13 +29,13 @@ const body = (r: unknown): Record<string, any> => JSON.parse((r as ToolOut).cont
 
 async function setup(name: string, secret: string | null = SECRET) {
   const dataDir = path.join(tmp, name);
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { keyDeliveryTtlMs: 24 * 3600e3 });
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const, keyDeliveryTtlMs: 24 * 3600e3 });
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, unknown>[] = [];
   // Julien 24/11: the key leaves the server only through the one-time email link (captured here instead of emailed).
   const deliveries: PendingKeyDelivery[] = [];
   const keyDelivery = { deliver: (d: PendingKeyDelivery) => { deliveries.push(d); }, setPublicBaseUrl: () => {}, resume: async () => {} } as any;
-  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: secret ?? undefined, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE, keyDelivery });
+  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: secret ?? undefined, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE, keyDelivery });
   const hook = srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH);
   return { store, srv, hook, logs, dataDir, deliveries };
 }

@@ -46,7 +46,7 @@ test("past_due/canceled: PDF of existing proofs allowed at constant-1 days; cert
   const servers: { close(): Promise<void> }[] = [];
   const clients: Client[] = [];
   try {
-    const store = new SubscriptionStore(path.join(tmp, "subscriptions.json"), () => now);
+    const store = new SubscriptionStore(path.join(tmp, "subscriptions.json"), () => now, { checkoutOrigin: "legacy_any" as const });
     const tsa: TsaProvider = {
       id: "certigna",
       label: "Certigna (test)",
@@ -104,7 +104,7 @@ test("past_due within the window also allows existing PDFs; missing ended_at is 
   const servers: { close(): Promise<void> }[] = [];
   const clients: Client[] = [];
   try {
-    const store = new SubscriptionStore(path.join(tmp, "subscriptions.json"), () => now);
+    const store = new SubscriptionStore(path.join(tmp, "subscriptions.json"), () => now, { checkoutOrigin: "legacy_any" as const });
     const tsa: TsaProvider = {
       id: "certigna",
       label: "Certigna (test)",

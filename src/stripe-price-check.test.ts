@@ -11,6 +11,13 @@ import { startRemoteServer } from "./remote.js";
 import { signStripePayload, paymentLinkBilling, STRIPE_WEBHOOK_PATH } from "./stripe-webhook.js";
 
 /**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
+
+/**
  * A2: the webhook must check a paid checkout against a configured price table
  * (price id or lookup_key, amount, currency, livemode, plan) before minting a key.
  * These tests use only APIs present on 2a389fc (env XVCACHE_STRIPE_PRICE_TABLE +
@@ -111,10 +118,10 @@ async function setup(name: string, table: typeof FIXTURE_TABLE | null) {
   } else {
     delete process.env[TABLE_ENV];
   }
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"));
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const });
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, unknown>[] = [];
-  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: (l) => logs.push(l) });
+  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: (l) => logs.push(l) });
   return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, dataDir };
 }
 

@@ -37,7 +37,7 @@ async function connect(url: string, apiKey?: string): Promise<Client> {
 
 async function setup(name: string, o: { fetchImpl?: FetchLike; billing?: Billing; window?: number } = {}) {
   const dataDir = path.join(tmp, name);
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { keyDeliveryTtlMs: 24 * 3600e3 });
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const, keyDeliveryTtlMs: 24 * 3600e3 });
   const witness = new HostedWitness({ dataDir, tsa: certignaLike(), ots: { enabled: false, calendars: [] }, batchWindowMs: o.window ?? 200, fetchImpl: o.fetchImpl, onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: o.billing });
   return { store, witness, srv, dataDir };

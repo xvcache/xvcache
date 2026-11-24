@@ -6,6 +6,9 @@ import { DEFAULT_TRIAL_DAYS, DEFAULT_TRIAL_QUOTA, type SubscriptionStore } from 
  *       prints the key ONCE (stdout), with its id and end date; the key is stored hashed only.
  *   xvcache-remote --revoke-key <id k_… | hash prefix (8+ hex) | full key> [--reason "free text"]
  *       status → canceled, timestamped trace in the store (operator_log); never prints the key.
+ *   xvcache-remote --reissue-key <id k_… | hash prefix | full key>
+ *       arbitrage (g) Q6: replaces a key WITHOUT freeing its launch seat; the old key stops working at once; the new one is
+ *       delivered only by a one-time email link (queued; sent by the running server's delivery service when it resumes).
  *   xvcache-remote --list-keys
  *       id, status, plan, expires_at, quota (no key, no full hash, no email).
  *   xvcache-remote --billing-actions
@@ -15,7 +18,7 @@ import { DEFAULT_TRIAL_DAYS, DEFAULT_TRIAL_QUOTA, type SubscriptionStore } from 
  *       owner, deadline (due_before), priority and status; urgent ones first.
  * "One trial per organisation" stays a manual rule: --note is free text, no SIREN / organisation field (decision of Julien, 23/11/2026).
  */
-export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--list-keys", "--billing-actions", "--mark-billing-action"] as const;
+export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--reissue-key", "--list-keys", "--billing-actions", "--mark-billing-action"] as const;
 
 export type OperatorIo = { out: (s: string) => void; err: (s: string) => void };
 
@@ -46,6 +49,15 @@ export async function runOperatorCommand(argv: string[], store: SubscriptionStor
       const r = await store.revokeKey(ref, opt(argv, "--reason"));
       if (!r.ok) { io.err(`revoke: ${r.error}${r.id ? ` (${r.id})` : ""}\n`); return r.error === "already_canceled" ? 0 : 1; }
       io.out(JSON.stringify({ ok: true, id: r.id, previous_status: r.previous_status, status: "canceled", revoked_at: r.revoked_at }) + "\n");
+      return 0;
+    }
+    if (cmd === "--reissue-key") {
+      const ref = argv[1];
+      if (!ref || ref.startsWith("--")) { io.err("usage: xvcache-remote --reissue-key <id k_… | hash prefix | key>\n"); return 2; }
+      const r = await store.reissueKey(ref);
+      if (!r.ok) { io.err(`reissue: ${r.error}\n`); return 1; }
+      // Never prints the key nor the link token: ids, masked email and expiry only.
+      io.out(JSON.stringify({ ok: true, id: r.id, previous: r.previous, sent_to: r.masked_email, link_expires_at: r.delivery?.expires_at, seat: "unchanged" }) + "\n");
       return 0;
     }
     if (cmd === "--billing-actions") {

@@ -43,7 +43,7 @@ export const TRIAL_DAYS = 14;
 export const TRIAL_CONSUMES_LAUNCH_SEAT = false;
 /**
  * PDF reports stay downloadable this many days after the end of a trial key (value of branch feat/cle-essai-14j).
- * OPEN POINT: to align with Julien (paid subscriptions use POST_TERMINATION_ACCESS_DAYS = 365; CGV question 90/365).
+ * Julien 24/11 14h02 / Oracle 4ae28c4d (g) Q2: DECIDED — 90 days of download after a trial that was not converted (no new proofs); 365 days after a paid subscription (POST_TERMINATION_ACCESS_DAYS).
  */
 export const TRIAL_PDF_ACCESS_DAYS = 90;
 
@@ -99,7 +99,8 @@ export function trialOffer(lang: string, live: boolean = TRIAL_LIVE): null | Rec
 export type PaidWithoutSeatOption = "stop_future_charges" | "refund_and_cancel" | "offer_essentiel_with_consent";
 export type TrialEndSeatsFullOption = "offer_essentiel_with_consent" | "end_trial_without_charge";
 export const FULL_SEATS_POLICY = "human_review" as const;
-export const PAID_WITHOUT_SEAT_OPTIONS: readonly PaidWithoutSeatOption[] = Object.freeze(["stop_future_charges", "refund_and_cancel", "offer_essentiel_with_consent"]);
+/** Julien 24/11 14h02: €19 collected while full = refund + cancellation by a human; NEVER an automatic switch to €29. */
+export const PAID_WITHOUT_SEAT_OPTIONS: readonly PaidWithoutSeatOption[] = Object.freeze(["stop_future_charges", "refund_and_cancel"]);
 /** The same payment link (same pairing) paid a second time: second Stripe subscription, no key → refund + cancel (by a human). */
 export const DUPLICATE_PAYMENT_POLICY = "refund_and_cancel" as const;
 export const TRIAL_CONVERSION_FULL_POLICY = "offer_essentiel_with_consent_else_end_without_charge" as const;
@@ -109,11 +110,43 @@ export const TRIAL_END_WITHOUT_CONSENT: TrialEndSeatsFullOption = "end_trial_wit
 /** Automatic refunds / cancellations are out of V1 (Julien, 24/11): human queue + alert only. */
 export const BILLING_ACTIONS_AUTOMATIC = false;
 /**
- * OPEN QUESTION for Julien (not chosen here): hold a launch seat for the 24 h of a launch payment link (pending pairing),
- * so the availability check at request_upgrade is atomic and the 51st link is never handed out. Off = the check is
- * atomic against PAID seats only (several links can be handed out for the last seat).
+ * Julien 24/11 14h02 / Oracle 4ae28c4d, arbitrage (a): YES — a short, atomic reservation at the start of an explicit
+ * payment. Active launch subscriptions + valid reservations <= LAUNCH_SEATS_MAX. The payment is a Checkout Session CREATED
+ * BY THE SERVER (StripeServerApi), tied to the customer, expiring after LAUNCH_CHECKOUT.expiresMinutes (Stripe accepts
+ * 30 min to 24 h). The reservation is released ONLY when Stripe confirms a terminal state (checkout.session.expired,
+ * checkout.session.async_payment_failed) — never blindly when its time is up.
  */
-export const LAUNCH_SEAT_HOLD_DURING_CHECKOUT = false;
+export const LAUNCH_SEAT_HOLD_DURING_CHECKOUT = true;
+export const STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES = Object.freeze({ min: 30, max: 24 * 60 });
+export const LAUNCH_CHECKOUT = Object.freeze({ expiresMinutes: 30, paymentMethodTypes: Object.freeze(["card"] as const) });
+/**
+ * Arbitrages (b), (d) and recette point 3: a key is minted ONLY for a Checkout Session the server created (registered in
+ * the store). Historic Payment Links, a fixed customer portal, an unknown client_reference_id: refused, no key; money
+ * collected → human refund_and_cancel (never automatic); a trial → its subscription is cancelled before any charge.
+ */
+export const SERVER_CHECKOUT_REQUIRED = true;
+/**
+ * Arbitrage (e): actions that PREVENT a charge on a trial (stop the draft invoice, cancel the trial, no renewal) run through
+ * StripeServerApi as soon as one is wired (never wired in V1: human + alert). Refunds are NEVER automatic.
+ */
+export const PREVENTIVE_ACTIONS_AUTOMATIC = true;
+/** Arbitrage (b): J-3 (customer.subscription.trial_will_end) is information only — no reservation, no action. */
+export const TRIAL_WILL_END_POLICY = "information_only" as const;
+/** Arbitrage (g) Q7: self-service trial (request_upgrade trial=true), rate limited; operator trial keys are a fallback. */
+export const TRIAL_SELF_SERVICE_RATE = Object.freeze({ maxSessionsPerHour: 20 });
+/** Arbitrage (d): every sold price is monthly, EUR, and must match the price table (amount, currency, interval). */
+export const PRICE_INTERVAL_DEFAULT = "month" as const;
+/** Arbitrage (g) Q5: past_due keeps the seat until the effective end; follow-up (Stripe retries + operator alert). */
+export const PAST_DUE_POLICY = "keep_seat_until_effective_end_with_follow_up" as const;
+/** Arbitrage (g) Q6: revoking a key never frees the seat; the operator re-issues a key through the secure email link. */
+export const KEY_REVOCATION_FREES_SEAT = false;
+/**
+ * Arbitrage (f): an AI client that cannot send the Authorization header. TEXT TO BE VALIDATED BY SOPHIE.
+ */
+export const AI_CLIENT_WITHOUT_AUTH_TEXTS = Object.freeze({
+  en: "The XVcache key goes only in the connector's secure settings (HTTP header Authorization: Bearer <key>, or X-API-Key) — never in a URL, a prompt or the conversation. If this AI client cannot set a header, the hosted service is not supported with it in V1 (no OAuth); the free local version (npx xvcache-mcp) remains available.",
+  fr: "La clé XVcache se met uniquement dans les réglages sécurisés du connecteur (en-tête HTTP Authorization: Bearer <clé>, ou X-API-Key) — jamais dans une URL, un prompt ou la conversation. Si ce client IA ne permet pas d'ajouter un en-tête, le service hébergé n'est pas pris en charge avec lui en V1 (pas d'OAuth) ; la version locale gratuite (npx xvcache-mcp) reste disponible.",
+});
 
 /**
  * Recette phase 2 bis (BH3, 24/11): a trial whose Stripe subscription keeps a card and ends with
@@ -128,9 +161,8 @@ export const TRIAL_GUARD_ENFORCED = true;
 /** Options of the operator when a trial broke TRIAL_STRIPE_REQUIREMENTS (Stripe side, by a human: no key on the server). */
 export const TRIAL_GUARD_VIOLATION_OPTIONS = Object.freeze(["end_trial_without_charge", "contact_customer"] as const);
 /**
- * QUESTION FOR JULIEN (off by default): when a launch trial asks to continue (request_trial_conversion) and a seat is
- * free, hold that seat for it until the end of the trial (released if the trial ends without payment). Without the
- * hold, a payer may take the last seat between the request and J+14 (then: human review before the charge).
+ * Julien 24/11 14h02 / Oracle (b): NO reservation during the trial (nor at J-3). At the real click (request_trial_conversion)
+ * the seat check + short reservation of (a) apply, through a server Checkout Session.
  */
 export const LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION = false;
 
@@ -141,6 +173,10 @@ export const OPERATOR_ACTION_DEADLINE_HOURS: Readonly<Record<string, number>> = 
   refund_and_cancel: 24,
   trial_end_seats_full: 48,
   trial_guard_violation: 4,
+  void_trial_invoice: 1,
+  stop_trial_charges: 4,
+  cancel_trial_subscription: 4,
+  past_due_follow_up: 24,
   switch_to_essentiel_with_consent: 24,
   deactivate_launch_payment_link: 1,
   reactivate_launch_payment_link: 24,

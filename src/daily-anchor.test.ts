@@ -140,7 +140,7 @@ test("token ledger: remaining from the stock, alert in the logs below the thresh
 
 test("hosted server in daily mode: certify answers at once (pending, receipt PDF, due time), unlimited subscription, usage counted only after the anchor", async () => {
   const dataDir = path.join(tmp, "srv");
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"));
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const });
   const witness = new HostedWitness({ dataDir, tsa: certignaLike(), ots: { enabled: false, calendars: [] }, anchorMode: "daily", autoAnchor: false, onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir, port: 0 });
   try {

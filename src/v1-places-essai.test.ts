@@ -25,6 +25,13 @@ import {
   EXPECTED_CURRENCY, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, TRIAL_CONSUMES_LAUNCH_SEAT, isV1SaleablePlan,
 } from "./v1-rules.js";
 
+/**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
+
 const SECRET = "whsec_local_fake_not_a_secret";
 const LINK = "https://buy.stripe.com/test_localfake";
 const DAY = 24 * 3600 * 1000;
@@ -76,10 +83,10 @@ async function post(hook: string, e: unknown) {
 async function setup(name: string, storeOpts: ConstructorParameters<typeof SubscriptionStore>[2] = {}) {
   const dataDir = path.join(tmp, name);
   await fs.mkdir(dataDir, { recursive: true });
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, storeOpts);
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const, ...storeOpts });
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, unknown>[] = [];
-  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE });
+  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE });
   return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, dataDir };
 }
 
@@ -131,7 +138,7 @@ test("release policy helper (Julien 24/11: period_end is the ONLY policy): relea
 test("seat counted at the first successful payment of a launch subscription only (Essentiel takes none)", async () => {
   const { store, srv, hook } = await setup("first-payment");
   try {
-    assert.deepEqual(await store.launchSeats(), { max: 50, held: 0, available: 50, overflow: 0 });
+    assert.deepEqual(await store.launchSeats(), { max: 50, held: 0, reserved: 0, available: 50, overflow: 0 });
     const e = await pairing(store, "essentiel");
     assert.equal((await post(hook, evt("checkout.session.completed", checkout(e.ref, "essentiel")))).json.ok, true);
     assert.equal((await store.launchSeats()).held, 0);
@@ -170,7 +177,7 @@ test("concurrency on the LAST seat: 49 taken, 10 simultaneous paid launch checko
 });
 
 test("store-level atomicity: 60 concurrent first payments on a fresh store never exceed 50 seats", async () => {
-  const store = new SubscriptionStore(path.join(tmp, "atomic", "subscriptions.json"));
+  const store = new SubscriptionStore(path.join(tmp, "atomic", "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const });
   const pairs = await Promise.all(Array.from({ length: 60 }, () => pairing(store, "launch")));
   const evs: BillingEvent[] = pairs.map((p, i) => ({ id: `evt_atomic_${i}`, created: nowS(), kind: "checkout_completed", session: `cs_a_${i}`, ref: p.ref, subscription: `sub_a_${i}`, customer: `cus_a_${i}`, paid: true, first_payment: true, amount_total: 1900, currency: "eur", plan_id: "launch" }));
   const out = await Promise.all(evs.map((e) => store.applyBillingEvent(e)));
@@ -334,14 +341,14 @@ test("V1 grid: a table entry that does not match 29 € / 19 € is invalid; Cab
 });
 
 test("request_upgrade(launch) when the 50 seats are taken → LAUNCH_SEATS_FULL before any payment link; Essentiel still offered", async () => {
-  const live = { live: true, async createCheckout() { return { checkout_url: "https://buy.stripe.com/test_localfake?x=1", expires_at: new Date().toISOString() }; } };
-  const full = await requestUpgradeFlow({ plan_id: "launch", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 50, available: 0, overflow: 0 }) });
+  const live = { live: true, serverSessions: true, async createCheckout() { return { checkout_url: "https://buy.stripe.com/test_localfake?x=1", expires_at: new Date().toISOString() }; } };
+  const full = await requestUpgradeFlow({ plan_id: "launch", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 50, reserved: 0, available: 0, overflow: 0 }) });
   assert.equal(full.ok, false);
   assert.equal(full.code, "LAUNCH_SEATS_FULL");
   assert.equal((full as Record<string, unknown>).checkout_url ?? null, null);
-  const ok = await requestUpgradeFlow({ plan_id: "launch", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 49, available: 1, overflow: 0 }) });
+  const ok = await requestUpgradeFlow({ plan_id: "launch", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 49, reserved: 0, available: 1, overflow: 0 }) });
   assert.equal(ok.ok, true);
-  const ess = await requestUpgradeFlow({ plan_id: "essentiel", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 50, available: 0, overflow: 0 }) });
+  const ess = await requestUpgradeFlow({ plan_id: "essentiel", human_confirmed: true, consent_quote: "oui" }, { billing: live, allowTestCheckout: true, launchSeats: async () => ({ max: 50, held: 50, reserved: 0, available: 0, overflow: 0 }) });
   assert.equal(ess.ok, true);
 });
 

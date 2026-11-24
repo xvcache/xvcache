@@ -215,7 +215,7 @@ test("crash after Stripe 200: after restart the email link is resumed and reveal
   await assertNoNetwork(mailLog);
 });
 
-test("crash after Stripe 200 without pairing (website): the same key is recoverable from the resumed email link; replay mints nothing", async () => {
+test("point 3 (Oracle arbitrages): crash after Stripe 200 without pairing (website) → no key before or after restart, nothing to resume; replay mints nothing; refund_and_cancel queued for a human", async () => {
   const dataDir = path.join(tmp, "website");
   const mailLog = path.join(tmp, "website-mail.log");
   const ev = paidEvent({ email: "a3-site@example.test", locale: "en", customer: "cus_a3_w", subscription: "sub_a3_w", session: "cs_a3_w" });
@@ -227,28 +227,18 @@ test("crash after Stripe 200 without pairing (website): the same key is recovera
   } finally {
     await killHard(first.child);
   }
-  assert.equal((await readMails(mailLog)).length, 0, "no email before the crash");
-
   const second = await startHarness(dataDir, mailLog, false);
   try {
-    const mails = await readMails(mailLog);
-    assert.equal(mails.length, 1, "website checkout must resume the one-time link after restart");
-    const key = await reveal(linkFrom(mails[0]));
+    assert.equal((await readMails(mailLog)).length, 0, "no key link for a checkout reference unknown to the database");
     const retry = await postHook(second.ready.base, ev);
     assert.equal(retry.status, 200);
     assert.equal(retry.json.duplicate, true);
-    assert.equal((await readMails(mailLog)).length, 1);
     const store = JSON.parse(await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8"));
-    assert.equal(store.subscriptions.length, 1);
-    assert.equal(store.subscriptions[0].key_hash, hashSecret(key));
-    const c = await connect(second.ready.url);
-    // authenticate with the recovered key (header only; do not log it)
-    await c.close();
-    const authed = new Client({ name: "a3-auth", version: "0" });
-    await authed.connect(new StreamableHTTPClientTransport(new URL(second.ready.url), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
-    const usage = body(await authed.callTool({ name: "get_usage", arguments: {} }));
-    assert.equal(usage.status, "active");
-    await authed.close();
+    assert.equal(store.subscriptions.length, 0);
+    const acts = (store.operator_actions ?? []).filter((x: { subscription?: string }) => x.subscription === "sub_a3_w");
+    assert.equal(acts.length, 1);
+    assert.equal(acts[0].kind, "refund_and_cancel");
+    assert.equal(acts[0].status, "pending");
   } finally {
     await killHard(second.child);
   }

@@ -9,7 +9,8 @@ import { HostedWitness, DEFAULT_DAILY_ANCHOR_UTC, type AnchorMode } from "./witn
 import { TsaTokenLedger, DEFAULT_TOKEN_ALERT_BELOW } from "./tsa-tokens.js";
 import { KeyDeliveryService, cloudflareMailer } from "./key-delivery.js";
 import { startRemoteServer } from "./remote.js";
-import { paymentLinkBilling, isTestPaymentLink } from "./stripe-webhook.js";
+import { isTestPaymentLink } from "./stripe-webhook.js";
+import type { Billing } from "./plans.js";
 import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-price-table.js";
 import { runOperatorCommand } from "./operator-keys.js";
 
@@ -19,7 +20,9 @@ import { runOperatorCommand } from "./operator-keys.js";
  * Env: XVCACHE_REMOTE_HOST (127.0.0.1), XVCACHE_REMOTE_PORT (0 = free port), XVCACHE_REMOTE_DATA
  * (~/.xvcache-remote), XVCACHE_PUBLIC_URL, XVCACHE_BATCH_WINDOW_MS (2000), XVCACHE_RETRY_MS (300000),
  * XVCACHE_OTS (on/off), TSA: qualified credentials required (XVCACHE_TSA_USER, XVCACHE_TSA_PASSWORD); no FreeTSA fallback. XVCACHE_TSA_PROVIDER=freetsa, custom and off/none are refused (exit 1).
- * L4 billing: XVCACHE_STRIPE_PAYMENT_LINK_URL + STRIPE_WEBHOOK_SECRET (both needed; webhook on POST /stripe/webhook).
+ * L4 billing: STRIPE_WEBHOOK_SECRET (webhook on POST /stripe/webhook). Since the Oracle arbitrages (Julien 24/11 14h02) a
+ *   Payment Link is no longer a sales channel: only Checkout Sessions created by the server (restricted key, design only,
+ *   docs/STRIPE-V1-PRODUCTION.md) — not wired in V1, so billing stays off and XVCACHE_STRIPE_PAYMENT_LINK_URL is ignored.
  *   Price table (required to honour paid checkouts): XVCACHE_STRIPE_PRICE_TABLE (JSON file path) or
  *   XVCACHE_STRIPE_PRICE_TABLE_JSON; see stripe-price-table.example.json (fake ids only). Missing/empty = refuse all paid checkouts.
  * 0.3.0 anchoring: XVCACHE_ANCHOR_MODE (daily | window; default daily = ONE shared Merkle root stamped per day),
@@ -112,7 +115,11 @@ const testLink = isTestPaymentLink(linkUrl);
 // Until sales open, request_upgrade must return BILLING_UNAVAILABLE with no payment link.
 // A Stripe TEST link is never served in production unless XVCACHE_STRIPE_ALLOW_TEST_CHECKOUT=1 (local tests only).
 // Julien 24/11: the key is delivered ONLY by the one-time email link → no sale can open without the key email.
-const billing = (webhookSecret && salesOpen && linkUrl && keyEmail && (!testLink || allowTestCheckout)) ? paymentLinkBilling(linkUrl) : undefined;
+const linkSalesRequested = Boolean(webhookSecret && salesOpen && linkUrl && keyEmail && (!testLink || allowTestCheckout));
+// Arbitrages (a)(b)(d): the store refuses every checkout the server did not create (checkoutOrigin server_session_only), so a
+// Payment Link would only collect money to refund by hand. No StripeServerApi is wired in V1 → billing stays off.
+const billing: Billing | undefined = undefined;
+if (linkSalesRequested) operatorAlert("sales NOT opened: V1 sells only through server Checkout Sessions (restricted key, not wired); the payment link is ignored");
 if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT opened: the API key is only delivered by the one-time email link (XVCACHE_KEY_EMAIL=on and its settings are required)");
 const priceTable = loadStripePriceTableFromEnv();
 process.stderr.write(priceTableStartupMessage(priceTable) + "\n");
@@ -131,8 +138,7 @@ const srv = await startRemoteServer({
   stripePriceTable: priceTable,
   // Recette fixes 2–4: money received without key/seat → operator alert + queued action (no Stripe key here: no executor, no line-items fetcher).
   onOperatorAlert: operatorAlert,
-  // BH3: static Stripe customer-portal login link (no key) handed out by request_trial_conversion only after the seat check.
-  stripePortalUrl: /^https:\/\/billing\.stripe\.com\//.test(env.XVCACHE_STRIPE_PORTAL_URL ?? "") ? env.XVCACHE_STRIPE_PORTAL_URL : undefined,
+  // Arbitrages (a)-(c), Julien 24/11 14h02: no StripeServerApi is wired in V1 (restricted key = design only, no key created).
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? "on" : "off"})\n`);

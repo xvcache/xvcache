@@ -24,7 +24,9 @@ export type ToolErrorCode =
   | "KEY_EMAIL_UNAVAILABLE"
   | "KEY_ALREADY_REVEALED"
   | "RATE_LIMITED"
-  | "NOT_IN_TRIAL";
+  | "NOT_IN_TRIAL"
+  | "TRIAL_REFUSED"
+  | "CHECKOUT_REFUSED";
 
 export type ToolError = {
   ok: false;

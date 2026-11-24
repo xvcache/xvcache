@@ -20,6 +20,13 @@ import { FULL_SEATS_POLICY, DUPLICATE_PAYMENT_POLICY, TRIAL_CONVERSION_FULL_POLI
 // Note (24/11 12h12, Julien): the key now only leaves the server through the one-time email link → tests read it there.
 import { runOperatorCommand } from "./operator-keys.js";
 
+/**
+ * Legacy harness (before the Oracle arbitrages, Julien 24/11 14h02): these tests check webhook / seat / key logic with a
+ * Payment Link standing in for a server Checkout Session. Production refuses launch and trials without server sessions
+ * (v1-arbitrages-oracle.test.ts); here the store runs with checkoutOrigin "legacy_any".
+ */
+const legacyLinkBilling = (link: string) => ({ ...paymentLinkBilling(link)!, serverSessions: true });
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = JSON.parse(readFileSync(path.join(ROOT, "test", "fixtures", "stripe-sandbox-2026-11-24", "events.json"), "utf8")).events as Record<string, any>;
 const SECRET = "whsec_local_fake_not_a_secret";
@@ -84,14 +91,14 @@ type SetupOpts = { launchSeatsMax?: number; fetchLineItems?: LineItemsFetcher; b
 async function setup(name: string, o: SetupOpts = {}) {
   const dataDir = path.join(tmp, name);
   await fs.mkdir(dataDir, { recursive: true });
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { launchSeatsMax: o.launchSeatsMax, keyDeliveryTtlMs: 24 * 3600e3 });
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { checkoutOrigin: "legacy_any" as const, launchSeatsMax: o.launchSeatsMax, keyDeliveryTtlMs: 24 * 3600e3 });
   const deliveries: PendingKeyDelivery[] = [];
   const keyDelivery = { deliver: (d: PendingKeyDelivery) => { deliveries.push(d); }, setPublicBaseUrl: () => {}, resume: async () => {} } as any;
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, any>[] = [];
   const alerts: string[] = [];
   const srv = await startRemoteServer({
-    store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true,
+    store, witness, dataDir, port: 0, billing: legacyLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true,
     billingLog: (l) => logs.push(l), stripePriceTable: TABLE, onOperatorAlert: (m) => alerts.push(m),
     fetchLineItems: o.fetchLineItems, billingActions: o.billingActions, billingActionsAutomatic: o.billingActionsAutomatic, keyDelivery,
   });
@@ -161,9 +168,9 @@ test("1) trial checkout guards: unknown metadata price refused; 100 % discount i
     const r2 = await post(hook, trialCheckout(b.ref, "sub_guard_2", (o) => { o.amount_subtotal = 1900; o.total_details = { amount_discount: 1900, amount_shipping: 0, amount_tax: 0 }; }));
     assert.equal(r2.json.reason, "amount_mismatch");
     const c = await pairing(store, "launch");
-    await post(hook, withSub("trial_card_sub_created", "sub_guard_3", (o) => { o.items.data[0].price.id = PRICE_ESS; o.items.data[0].price.lookup_key = null; }));
+    await post(hook, withSub("trial_card_sub_created", "sub_guard_3", (o) => { o.items.data[0].price.id = PRICE_ESS; o.items.data[0].price.lookup_key = null; o.items.data[0].price.unit_amount = 2900; o.items.data[0].price.unit_amount_decimal = "2900"; }));
     const r3 = await post(hook, trialCheckout(c.ref, "sub_guard_3"));
-    assert.equal(r3.json.rejected, true);
+    assert.equal(r3.json.rejected, true, JSON.stringify(r3.json));
     assert.equal(r3.json.reason, "price_mismatch_subscription");
   } finally { await srv.close(); }
 });
@@ -282,7 +289,10 @@ test("4) trial → paid with seats full (real H4 events, no J-3 event sent): no 
     for (const n of ["h4_sub_active", "h4_invoice_failed", "h4_sub_past_due", "h4_invoice_paid_1900", "h4_sub_active_after_payment"]) await post(hook, real(n));
     const seats = await store.launchSeats();
     assert.equal(seats.held, 1, "never more subscribers at the launch price than seats");
-    const acts = (await store.operatorActions()).filter((a) => a.subscription);
+    // Arbitrage (g) Q5 (Julien 24/11 14h02): past_due now also queues a follow-up (seat kept until the effective end).
+    const all = (await store.operatorActions()).filter((a) => a.subscription);
+    assert.ok(all.some((a) => a.kind === "past_due_follow_up" && a.subscription === sub), JSON.stringify(all));
+    const acts = all.filter((a) => a.kind !== "past_due_follow_up");
     assert.equal(acts.length, 1);
     assert.deepEqual({ kind: acts[0].kind, reason: acts[0].reason, subscription: acts[0].subscription }, { kind: "human_review_paid_without_seat", reason: "launch_seats_full_on_conversion", subscription: sub });
     assert.ok(alerts.some((a) => /launch_seats_full_on_conversion/.test(a)));

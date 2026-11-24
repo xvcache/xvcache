@@ -1,0 +1,118 @@
+/**
+ * Arbitrage (c) — Julien 24/11/2026 14h02 / Oracle 4ae28c4d: a RESTRICTED Stripe key on the server, DESIGN ONLY.
+ *
+ * - No key is created (neither live nor test) and none is wired: `StripeServerApi` is an interface, mocked in the tests.
+ * - The key would come only from the environment variable STRIPE_RESTRICTED_KEY_ENV (masked field of the host), never
+ *   from the code, the notes or a conversation; a full secret key (sk_…) must be refused — restricted keys only (rk_…).
+ * - Every request the server would ever send is built by the pure functions below, so the exact endpoint list is tested
+ *   against RESTRICTED_KEY_ENDPOINTS (no refund endpoint: refunds stay human, Julien 24/11).
+ */
+import { LAUNCH_CHECKOUT, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES, TRIAL_DAYS, TRIAL_STRIPE_REQUIREMENTS } from "./v1-rules.js";
+
+export const STRIPE_RESTRICTED_KEY_ENV = "XVCACHE_STRIPE_RESTRICTED_KEY";
+
+export type ServerCheckoutParams = {
+  plan_id: string;
+  price_id: string;
+  /** Links the session to the pairing (or to the trial being converted). Never the key. */
+  client_reference_id: string;
+  /** Epoch seconds; 30 min to 24 h after creation (Stripe API, checkout.sessions.create expires_at). */
+  expires_at: number;
+  /** Existing Stripe customer (trial conversion): the session is tied to that customer. */
+  customer?: string;
+  locale?: "fr" | "en" | "auto";
+  /** Self-service trial: 14 days, no card, cancelled at the end without a payment method. */
+  trial?: boolean;
+  metadata: Record<string, string>;
+  success_url: string;
+  cancel_url: string;
+};
+export type ServerCheckoutSession = { id: string; url: string; expires_at: number };
+
+/** Mockable executor. The hosted V1 server wires none (no Stripe key on the server). */
+export interface StripeServerApi {
+  /** POST /v1/checkout/sessions */
+  createCheckoutSession(p: ServerCheckoutParams): Promise<ServerCheckoutSession>;
+  /** Draft invoice of a trial that nobody agreed to pay: auto_advance=false, finalize without collection, void, cancel. */
+  stopTrialInvoice(invoice: string, subscription: string): Promise<void>;
+  /** A payment method appeared on a trial (e.g. portal): no renewal at the end of the trial (no invoice at all). */
+  stopTrialCharges(subscription: string): Promise<void>;
+  /** A trial replaced by a paid server session, or started outside the server: cancelled now, without invoice. */
+  cancelTrialSubscription(subscription: string): Promise<void>;
+}
+
+export type StripeRequest = { method: "POST" | "DELETE"; path: string; form: Record<string, string> };
+
+export function checkoutExpiresAt(now: Date, minutes: number = LAUNCH_CHECKOUT.expiresMinutes): number {
+  const m = Math.min(Math.max(minutes, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES.min), STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES.max);
+  return Math.floor(now.getTime() / 1000) + m * 60;
+}
+
+/** Exact form of POST /v1/checkout/sessions (card only, one recurring price, metadata on the session AND the subscription). */
+export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
+  const f: Record<string, string> = {
+    mode: "subscription",
+    "line_items[0][price]": p.price_id,
+    "line_items[0][quantity]": "1",
+    client_reference_id: p.client_reference_id,
+    expires_at: String(p.expires_at),
+    success_url: p.success_url,
+    cancel_url: p.cancel_url,
+  };
+  LAUNCH_CHECKOUT.paymentMethodTypes.forEach((t, i) => { f[`payment_method_types[${i}]`] = t; });
+  if (p.customer) f.customer = p.customer;
+  if (p.locale) f.locale = p.locale;
+  for (const [k, v] of Object.entries(p.metadata)) { f[`metadata[${k}]`] = v; f[`subscription_data[metadata][${k}]`] = v; }
+  if (p.trial) {
+    f.payment_method_collection = TRIAL_STRIPE_REQUIREMENTS.payment_method_collection;
+    f["subscription_data[trial_period_days]"] = String(TRIAL_DAYS);
+    f["subscription_data[trial_settings][end_behavior][missing_payment_method]"] = TRIAL_STRIPE_REQUIREMENTS.missing_payment_method;
+  } else {
+    f.payment_method_collection = "always";
+  }
+  return { method: "POST", path: "/v1/checkout/sessions", form: f };
+}
+
+/** Stop a draft trial invoice before Stripe finalises it (~1 h after invoice.created), then end the trial without charge. */
+export function stopTrialInvoiceRequests(invoice: string, subscription: string): StripeRequest[] {
+  return [
+    { method: "POST", path: `/v1/invoices/${invoice}`, form: { auto_advance: "false" } },
+    { method: "POST", path: `/v1/invoices/${invoice}/finalize`, form: { auto_advance: "false" } },
+    { method: "POST", path: `/v1/invoices/${invoice}/void`, form: {} },
+    { method: "DELETE", path: `/v1/subscriptions/${subscription}`, form: { invoice_now: "false", prorate: "false" } },
+  ];
+}
+export function stopTrialChargesRequest(subscription: string): StripeRequest {
+  return { method: "POST", path: `/v1/subscriptions/${subscription}`, form: { cancel_at_period_end: "true" } };
+}
+export function cancelTrialSubscriptionRequest(subscription: string): StripeRequest {
+  return { method: "DELETE", path: `/v1/subscriptions/${subscription}`, form: { invoice_now: "false", prorate: "false" } };
+}
+
+/** The complete list: anything else (refunds, payment links, customers, prices, portal…) is NOT granted to the key. */
+export const RESTRICTED_KEY_ENDPOINTS: readonly { method: string; path: string; permission: string; why: string }[] = Object.freeze([
+  { method: "POST", path: "/v1/checkout/sessions", permission: "Checkout Sessions: Write", why: "server session after the atomic reservation (launch), Essentiel, self-service trial, trial conversion" },
+  { method: "POST", path: "/v1/invoices/:id", permission: "Invoices: Write", why: "auto_advance=false on the draft invoice of a trial without consented conversion" },
+  { method: "POST", path: "/v1/invoices/:id/finalize", permission: "Invoices: Write", why: "finalise WITHOUT collection (auto_advance=false) so the invoice can be voided" },
+  { method: "POST", path: "/v1/invoices/:id/void", permission: "Invoices: Write", why: "void that invoice (no charge)" },
+  { method: "POST", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "cancel_at_period_end=true when a card appears on a trial" },
+  { method: "DELETE", path: "/v1/subscriptions/:id", permission: "Subscriptions: Write", why: "end a trial without charge (replaced by a paid session, or started outside the server)" },
+]);
+export const RESTRICTED_KEY_PERMISSIONS: Readonly<Record<string, "Write" | "Read" | "None">> = Object.freeze({
+  "Checkout Sessions": "Write",
+  Invoices: "Write",
+  Subscriptions: "Write",
+  Refunds: "None",
+  "Payment Links": "None",
+  "Customer portal": "None",
+  Customers: "None",
+  Prices: "None",
+  "Webhook Endpoints": "None",
+});
+
+/** A configured key must be a restricted one; a full secret key is refused (and never logged). */
+export function restrictedKeyAccepted(value: string | undefined): { ok: true } | { ok: false; reason: "missing" | "not_restricted" } {
+  const v = (value ?? "").trim();
+  if (!v) return { ok: false, reason: "missing" };
+  return /^rk_(test|live)_[A-Za-z0-9]+$/.test(v) ? { ok: true } : { ok: false, reason: "not_restricted" };
+}

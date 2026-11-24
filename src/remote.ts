@@ -11,6 +11,9 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS } from "./v1-rules.js";
+import { isServerBilling } from "./server-checkout.js";
+import type { StripeServerApi } from "./stripe-server-api.js";
 import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
@@ -52,8 +55,11 @@ export type RemoteOptions = {
   billingActions?: StripeBillingActions;
   /** Default BILLING_ACTIONS_AUTOMATIC (false). */
   billingActionsAutomatic?: boolean;
-  /** BH3: Stripe customer-portal login URL (static, no key) where a trial adds its payment method AFTER the seat check. */
-  stripePortalUrl?: string;
+  /**
+   * Arbitrages (c)(e): restricted-key executor (design only: mocked in tests, never wired in V1). Used by the webhook for
+   * the actions that prevent a charge on a trial; the server sessions themselves go through `billing` (serverCheckoutBilling).
+   */
+  stripeServerApi?: StripeServerApi;
 };
 
 
@@ -124,7 +130,7 @@ function statusNextAction(r: { status: string; pdf_access_until?: string; launch
 
 function paymentRequired(): ToolError {
   return toolError("PAYMENT_REQUIRED", "This tool needs an XVcache subscription (API key).", false,
-    "Call present_to_client, show its message and consent_prompt (the only question), then request_upgrade after a yes. Free alternative: verify_document.",
+    "Call present_to_client, show its message and consent_prompt (the only question), then request_upgrade after a yes. Free alternative: verify_document. If the human already has a key: " + AI_CLIENT_WITHOUT_AUTH_TEXTS.en,
     { next_tool: "present_to_client" });
 }
 
@@ -360,6 +366,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         human_confirmed: z.boolean().optional(),
         consent_quote: z.string().optional(),
         email: z.string().optional().describe("Only if already given; never ask"),
+        trial: z.boolean().optional().describe("true = the 14-day trial WITHOUT any card (ends by itself with no charge)"),
       },
     }, async (input) => {
       const r = await requestUpgradeFlow(input, {
@@ -369,7 +376,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         pairingCode: async () => {
           const requested = (input.plan_id ?? "").trim();
           const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;
-          const made = await opts.store.createPairingIfAvailable({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() } });
+          const made = await opts.store.createPairingIfAvailable({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() }, ...(input.trial ? { trial: true } : {}) });
           return "pairing_code" in made ? made.pairing_code : made;
         },
       });
@@ -401,7 +408,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     });
 
     s.registerTool("request_trial_conversion", {
-      description: "Only when the human, during a paid-plan trial, says they want to continue after the trial. Checks the launch price availability NOW. Seat free: returns where the human adds a payment method (never in the conversation). Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month is possible ONLY with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote); without it the trial ends with no charge. Never charges. Needs the API key.",
+      description: "Only when the human, during a trial, clicks to subscribe now. Checks the launch price availability NOW and, if a seat is free, holds it for a payment page valid about 30 minutes (card only, entered on Stripe, never in the conversation). Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month only with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote); without it the trial ends with no charge. The paid subscription starts at payment. Never charges by itself. Needs the API key.",
       inputSchema: { choice: z.enum(["launch", "essentiel"]).optional(), human_confirmed: z.boolean().optional(), consent_quote: z.string().optional() },
     }, async ({ choice, human_confirmed, consent_quote }) => {
       const a = await auth(apiKey, "read");
@@ -412,16 +419,20 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       }
       const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}) });
       if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
-      const until = r.trial_end_at ? ` before ${r.trial_end_at.slice(0, 16).replace("T", " ")} UTC` : " before the end of the trial";
-      if (r.plan_id === "essentiel" && r.operator_action) {
-        if (r.operator_action) opts.onOperatorAlert?.(`[XVcache] operator action ${r.operator_action.kind} (${r.operator_action.priority}) subscription=${r.operator_action.subscription} due=${r.operator_action.due_before}`);
-        return json({ ok: true, plan_id: "essentiel", consent_recorded: true,
-          next_action: "Tell the human in two sentences: their consent to €29 excl. VAT / month is recorded; the operator switches the subscription and then sends them where to add a payment method" + until + ". Nothing is charged before that." });
+      const unavailable = () => toolError("BILLING_UNAVAILABLE", "No payment page can be created right now.", true,
+        "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged; the trial ends by itself with no charge.");
+      if (!isServerBilling(opts.billing)) {
+        if (r.reservation_id) await opts.store.releaseReservationWithoutSession(r.reservation_id);
+        return err(unavailable());
       }
-      const url = opts.stripePortalUrl;
-      return json({ ok: true, plan_id: r.plan_id, ...(r.launch_seat ? { launch_seat: r.launch_seat } : {}), ...(url ? { payment_method_url: url } : {}),
-        next_action: (url ? `Give the human this link to add a payment method${until}: ${url}.` : `Tell the human the operator will send them where to add a payment method${until}.`)
-          + " They enter card details only on that Stripe page, never in the conversation. Without a payment method the trial ends with no charge." });
+      try {
+        const s2 = await opts.billing.createConversionCheckout({ key_hash: a.key_hash, plan_id: r.plan_id, trial_subscription: r.trial_subscription, lang: r.lang,
+          ...(r.reservation_id ? { reservation_id: r.reservation_id } : {}), ...(r.customer ? { customer: r.customer } : {}), ...(r.consent_essentiel ? { consent_essentiel: true } : {}) });
+        return json({ ok: true, plan_id: r.plan_id, checkout_url: s2.checkout_url, expires_at: s2.expires_at, ...(r.reservation_id ? { launch_seat: "reserved_until_payment_page_ends" } : {}),
+          next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on Stripe, never in the conversation. The paid subscription starts at payment and the trial stops then. Without payment the trial ends with no charge.` });
+      } catch {
+        return err(unavailable());
+      }
     });
 
     s.registerTool("get_usage", {
@@ -556,7 +567,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           return;
         }
         if (url.pathname === STRIPE_WEBHOOK_PATH) {
-          await handleStripeWebhook(req, res, { store: opts.store, secret: opts.stripeWebhookSecret, log: opts.billingLog, onKeyDelivery: opts.keyDelivery ? (d) => opts.keyDelivery!.deliver(d) : undefined, priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath, onOperatorAlert: opts.onOperatorAlert, fetchLineItems: opts.fetchLineItems, billingActions: opts.billingActions, billingActionsAutomatic: opts.billingActionsAutomatic });
+          await handleStripeWebhook(req, res, { store: opts.store, secret: opts.stripeWebhookSecret, log: opts.billingLog, onKeyDelivery: opts.keyDelivery ? (d) => opts.keyDelivery!.deliver(d) : undefined, priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath, onOperatorAlert: opts.onOperatorAlert, fetchLineItems: opts.fetchLineItems, billingActions: opts.billingActions, billingActionsAutomatic: opts.billingActionsAutomatic, stripeServerApi: opts.stripeServerApi });
           return;
         }
         if (url.pathname.startsWith(KEY_PAGE_PREFIX)) {
@@ -564,6 +575,14 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           return;
         }
         if (url.pathname !== "/mcp") { res.writeHead(404).end(); return; }
+        // Arbitrage (f): a key is never accepted in a URL (it would end up in logs, histories, prompts). Refused, not used.
+        for (const [k, v] of url.searchParams) {
+          if (/^(api[_-]?key|key|token|access[_-]?token|authorization|bearer)$/i.test(k) || /xvc_[A-Za-z0-9_-]{8,}/.test(v)) {
+            res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: false, error: "KEY_IN_URL",
+              message: "A key must never be put in a URL. " + AI_CLIENT_WITHOUT_AUTH_TEXTS.en + " If the key was exposed this way, ask the operator for a new key (secure email link)." }));
+            return;
+          }
+        }
         if (req.method !== "POST") {
           res.writeHead(405, { "Content-Type": "application/json", Allow: "POST" }).end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed (stateless server: POST only)." }, id: null }));
           return;

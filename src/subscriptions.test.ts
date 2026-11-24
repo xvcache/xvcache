@@ -7,7 +7,7 @@ import { SubscriptionStore, hashSecret } from "./subscriptions.js";
 
 async function tmpStore(now?: () => Date, o: ConstructorParameters<typeof SubscriptionStore>[2] = {}): Promise<{ store: SubscriptionStore; dir: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xvcache-subs-"));
-  return { store: new SubscriptionStore(path.join(dir, "subscriptions.json"), now, o), dir };
+  return { store: new SubscriptionStore(path.join(dir, "subscriptions.json"), now, { checkoutOrigin: "legacy_any" as const, ...o }), dir };
 }
 
 test("API keys are stored hashed; authenticate by key; unknown key → null", async () => {

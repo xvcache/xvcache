@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, type TrialEndSeatsFullOption } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -58,6 +58,12 @@ export type SubscriptionRecord = {
   conversion_requested_at?: string;
   /** resend_key_link: timestamps of the new links sent (frequency limit). */
   key_link_resends?: string[];
+  /** Arbitrage (g) Q2: key born from a Stripe trial (server trial session); PDF access after the end = 90 days unless paid. */
+  stripe_trial?: boolean;
+  /** First money actually collected on this key (server paid session, or paid conversion). */
+  paid_at?: string;
+  /** Arbitrage (b): the trial subscription replaced by the paid subscription of the conversion session. */
+  converted_from?: string;
 };
 
 /**
@@ -74,7 +80,7 @@ export function keyIdOf(key_hash: string): string {
 }
 
 export type KeyListing = { id: string; status: SubscriptionStatus; plan_id: string; expires_at: string | null; quota: number | null; created_at: string; revoked_at?: string; note?: string };
-export type OperatorLogLine = { at: string; action: "create_trial_key" | "revoke_key" | "resend_key_link"; id: string; detail?: string };
+export type OperatorLogLine = { at: string; action: "create_trial_key" | "revoke_key" | "resend_key_link" | "reissue_key"; id: string; detail?: string };
 
 /**
  * 0.3.0 — key delivery by email: a ONE-TIME link valid a short time (24 h by default).
@@ -173,7 +179,11 @@ type PairingRecord = {
   created_at: string;
   expires_at: string;
   /** seats_full: paid, but no launch seat was left; no key (operator action pending). */
-  state: "pending" | "active" | "seats_full";
+  state: "pending" | "active" | "seats_full" | "trial_refused" | "refused";
+  /** request_upgrade(trial=true): self-service trial (rate limited). */
+  trial?: boolean;
+  /** Arbitrage (a): short launch reservation taken atomically with the pairing. */
+  reservation_id?: string;
   key_hash?: string;
   /** LEGACY (before 24/11/2026): plain key kept until the first get_subscription. Never written any more; erased on read. */
   api_key_once?: string;
@@ -181,7 +191,11 @@ type PairingRecord = {
 
 type StripeSubState = { status: SubscriptionStatus; at: number; customer?: string; /** price ids of the subscription items (from customer.subscription.*) */ price_ids?: string[];
   /** BH3: trial_settings.end_behavior.missing_payment_method of the Stripe subscription ("cancel" required for V1 trials). */
-  trial_missing_pm?: string; has_pm?: boolean };
+  trial_missing_pm?: string; has_pm?: boolean;
+  /** Born as a Stripe trial (never charged by consent: a conversion creates a NEW paid subscription — arbitrage b). */
+  trial_origin?: boolean;
+  /** At least one invoice with money was paid on this subscription. */
+  charged?: boolean };
 
 /**
  * Human operator queue (Julien 24/11: no automatic refund in V1). Each action has an owner, a deadline, a priority and a
@@ -193,6 +207,10 @@ export type OperatorActionKind =
   | "trial_end_seats_full"
   | "trial_guard_violation"
   | "switch_to_essentiel_with_consent"
+  | "void_trial_invoice"
+  | "stop_trial_charges"
+  | "cancel_trial_subscription"
+  | "past_due_follow_up"
   | "deactivate_launch_payment_link"
   | "reactivate_launch_payment_link"
   | "send_key_link";
@@ -201,7 +219,9 @@ export type OperatorAction = {
   at: string;
   kind: OperatorActionKind;
   reason: "launch_seats_full" | "duplicate_payment" | "launch_seats_full_on_conversion" | "trial_will_end_seats_full" | "launch_seats_reached_max" | "launch_seat_released" | "key_delivery_unavailable"
-    | "trial_card_collected" | "trial_end_behavior_not_cancel" | "essentiel_consent_after_trial";
+    | "trial_card_collected" | "trial_end_behavior_not_cancel" | "essentiel_consent_after_trial"
+    | "not_server_session" | "unknown_checkout_reference" | "trial_charged_without_conversion" | "trial_card_added"
+    | "trial_invoice_without_conversion" | "trial_replaced_by_paid_subscription" | "past_due";
   priority: "urgent" | "high" | "normal";
   owner: string;
   /** Deadline: for trial_end_seats_full, the END OF THE TRIAL (after it Stripe charges automatically). */
@@ -212,6 +232,10 @@ export type OperatorAction = {
   trial_end?: string;
   /** switch_to_essentiel_with_consent: the customer's own words (no email, no key). */
   consent_quote?: string;
+  /** void_trial_invoice: the draft invoice to stop. */
+  invoice?: string;
+  /** Point 4 (recette 2 ter): closed by the server itself, e.g. "trial_ended_without_charge". */
+  closed_by?: string;
   /** Set when the draft J+14 invoice appeared while this action was still open (charge in about 1 h). */
   last_chance_at?: string;
   event_id: string;
@@ -252,9 +276,27 @@ type StoreFile = {
   };
   /** Sandbox recette fixes: refunds / cancellations / plan switches to do (see OperatorAction). */
   operator_actions?: OperatorAction[];
+  /**
+   * Arbitrage (a): short launch reservations, counted with the holders (holders + open reservations <= max). Released ONLY
+   * on a terminal Stripe state of their session (expired / async_payment_failed) or when no session could be created.
+   */
+  launch_reservations?: Record<string, LaunchReservation>;
+  /** Arbitrages (a)(b)(d), point 3: Checkout Sessions created by this server — the only checkouts that may mint a key. */
+  server_sessions?: Record<string, ServerSessionRecord>;
 };
 
-export type LaunchSeatsView = { max: number; held: number; available: number; overflow: number; /** pending launch links holding a seat (only with the hold enabled) */ held_for_checkout?: number };
+export type LaunchReservation = {
+  id: string; created_at: string; state: "open" | "completed" | "released"; purpose: "new" | "trial_conversion";
+  session_id?: string; session_expires_at?: string; released_at?: string; release_reason?: "expired" | "async_payment_failed" | "session_create_failed";
+  subscription?: string;
+};
+export type ServerSessionRecord = {
+  session_id: string; created_at: string; expires_at: string; plan_id: string; trial: boolean; purpose: "new" | "trial" | "trial_conversion";
+  pairing_hash?: string; key_hash?: string; reservation_id?: string; converts_subscription?: string; consent_essentiel?: boolean;
+  state: "open" | "completed" | "expired" | "async_payment_failed";
+};
+
+export type LaunchSeatsView = { max: number; held: number; /** open short reservations (server Checkout Sessions not yet terminal) */ reserved: number; available: number; overflow: number };
 
 /** Normalised billing event (built from a verified Stripe event by stripe-webhook.ts). */
 export type BillingEvent =
@@ -265,16 +307,18 @@ export type BillingEvent =
       trial?: boolean;
       /** BH3: Checkout payment_method_collection ("always" = a card was required; V1 trials need "if_required"). */
       payment_method_collection?: string }
+  /** checkout.session.expired / checkout.session.async_payment_failed: terminal states that release a reservation. */
+  | { id: string; created: number; kind: "checkout_terminal"; session: string; state: "expired" | "async_payment_failed" }
   | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus; cancel_at_period_end?: boolean; price_ids?: string[]; trial_missing_payment_method?: string; has_payment_method?: boolean }
   | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string; amount_paid?: number; currency?: string }
   | { id: string; created: number; kind: "dispute"; customer?: string; charge?: string }
   /** customer.subscription.trial_will_end (3 days before the end of the trial by default). */
   | { id: string; created: number; kind: "trial_will_end"; subscription: string; customer?: string; trial_end?: number; plan_id?: string }
   /** invoice.created: draft invoice, finalised and charged about 1 h later (automatic collection). */
-  | { id: string; created: number; kind: "invoice_created"; subscription?: string; customer?: string; amount_due?: number; billing_reason?: string }
+  | { id: string; created: number; kind: "invoice_created"; subscription?: string; customer?: string; amount_due?: number; billing_reason?: string; invoice?: string }
   | { id: string; created: number; kind: "ignored"; type: string };
 
-export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
+export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
 
 export const MAX_STRIPE_EVENT_IDS = 5000;
 
@@ -296,8 +340,10 @@ export function terminationStartedAt(rec: Pick<SubscriptionRecord, "ended_at" | 
   return rec.ended_at ?? rec.period_start ?? rec.created_at;
 }
 
-export function postTerminationAccessUntil(rec: Pick<SubscriptionRecord, "ended_at" | "period_start" | "created_at">): Date {
-  return new Date(Date.parse(terminationStartedAt(rec)) + POST_TERMINATION_ACCESS_DAYS * MS_PER_DAY);
+export function postTerminationAccessUntil(rec: Pick<SubscriptionRecord, "ended_at" | "period_start" | "created_at"> & Partial<Pick<SubscriptionRecord, "stripe_trial" | "paid_at">>): Date {
+  // Arbitrage (g) Q2: a Stripe trial that was never paid → TRIAL_PDF_ACCESS_DAYS (90); a paid subscription → 365.
+  const days = rec.stripe_trial && !rec.paid_at ? TRIAL_PDF_ACCESS_DAYS : POST_TERMINATION_ACCESS_DAYS;
+  return new Date(Date.parse(terminationStartedAt(rec)) + days * MS_PER_DAY);
 }
 
 /** Access to existing-proof PDFs: full (active/trialing), grace (past_due/canceled within the window), or expired. */
@@ -367,6 +413,13 @@ export class SubscriptionStore {
     conversionSeatHold?: boolean;
     /** Default TRIAL_GUARD_ENFORCED (true): refuse trial checkouts that break TRIAL_STRIPE_REQUIREMENTS. */
     trialGuard?: boolean;
+    /**
+     * Default "server_session_only" (SERVER_CHECKOUT_REQUIRED): only Checkout Sessions created by this server mint keys.
+     * "legacy_any": regression tests of the webhook rules written for Payment Links (before Julien 24/11 14h02).
+     */
+    checkoutOrigin?: "server_session_only" | "legacy_any";
+    /** Default TRIAL_SELF_SERVICE_RATE.maxSessionsPerHour. */
+    trialSessionsPerHour?: number;
     /** Owner shown on operator actions (default OPERATOR_QUEUE_OWNER_DEFAULT). */
     operatorOwner?: string;
     /** Days of PDF access after the end of a trial key (default TRIAL_PDF_ACCESS_DAYS = 90). */
@@ -403,15 +456,58 @@ export class SubscriptionStore {
     return this.tx((data) => {
       const max = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
       const held = Object.keys(data.launch_seats?.holders ?? {}).length;
-      const holds = this.seatHold ? this.pendingLaunchHolds(data) : 0;
-      return { max, held, available: Math.max(0, max - held - holds), overflow: (data.launch_seats?.overflow ?? []).length, ...(this.seatHold ? { held_for_checkout: holds } : {}) };
+      const reserved = this.openReservations(data);
+      return { max, held, reserved, available: Math.max(0, max - held - reserved), overflow: (data.launch_seats?.overflow ?? []).length };
     }, false);
   }
 
-  /** Pending, unexpired launch pairings (payment links handed out and not paid yet). */
-  private pendingLaunchHolds(data: StoreFile): number {
-    const now = this.now().getTime();
-    return data.pairings.filter((p) => p.state === "pending" && p.plan_id === LAUNCH_PLAN_ID && Date.parse(p.expires_at) > now).length;
+  /** Arbitrage (a): open short reservations (never expired by the clock: only by a terminal Stripe event). */
+  private openReservations(data: StoreFile): number {
+    return Object.values(data.launch_reservations ?? {}).filter((r) => r.state === "open").length;
+  }
+  private seatsUsed(data: StoreFile): number {
+    return Object.keys(data.launch_seats?.holders ?? {}).length + this.openReservations(data);
+  }
+  private newReservation(data: StoreFile, purpose: LaunchReservation["purpose"]): LaunchReservation {
+    const r: LaunchReservation = { id: "rsv_" + randomBytes(9).toString("hex"), created_at: this.now().toISOString(), state: "open", purpose };
+    (data.launch_reservations ??= {})[r.id] = r;
+    return r;
+  }
+  get serverCheckoutOnly(): boolean { return (this.o.checkoutOrigin ?? (SERVER_CHECKOUT_REQUIRED ? "server_session_only" : "legacy_any")) === "server_session_only"; }
+
+  /** Arbitrage (a): the server created the Checkout Session → register it (only such sessions mint keys). */
+  registerServerSession(o: { session_id: string; expires_at: string; plan_id: string; trial: boolean; purpose: ServerSessionRecord["purpose"];
+    pairing_code?: string; key_hash?: string; reservation_id?: string; converts_subscription?: string; consent_essentiel?: boolean }): Promise<{ ok: true }> {
+    return this.tx((data) => {
+      const rec: ServerSessionRecord = {
+        session_id: o.session_id, created_at: this.now().toISOString(), expires_at: o.expires_at, plan_id: o.plan_id, trial: o.trial, purpose: o.purpose, state: "open",
+        ...(o.pairing_code ? { pairing_hash: hashSecret(o.pairing_code.trim()) } : {}), ...(o.key_hash ? { key_hash: o.key_hash } : {}),
+        ...(o.reservation_id ? { reservation_id: o.reservation_id } : {}), ...(o.converts_subscription ? { converts_subscription: o.converts_subscription } : {}),
+        ...(o.consent_essentiel ? { consent_essentiel: true } : {}),
+      };
+      (data.server_sessions ??= {})[o.session_id] = rec;
+      const r = o.reservation_id ? data.launch_reservations?.[o.reservation_id] : undefined;
+      if (r) { r.session_id = o.session_id; r.session_expires_at = o.expires_at; }
+      return { ok: true as const };
+    });
+  }
+
+  /** Stripe refused / was unreachable: NO session exists, so the reservation can be released safely. */
+  releaseReservationWithoutSession(reservation_id: string): Promise<boolean> {
+    return this.tx((data) => {
+      const r = data.launch_reservations?.[reservation_id];
+      if (!r || r.state !== "open" || r.session_id) return false;
+      r.state = "released"; r.released_at = this.now().toISOString(); r.release_reason = "session_create_failed";
+      return true;
+    });
+  }
+
+  /** Server session of a pairing (reservation id included) — for the billing provider. */
+  pairingReservation(pairing_code: string): Promise<{ plan_id: string; trial: boolean; reservation_id?: string; lang: string } | undefined> {
+    return this.tx((data) => {
+      const p = data.pairings.find((x) => x.code_hash === hashSecret(pairing_code.trim()));
+      return p ? { plan_id: p.plan_id, trial: p.trial === true, lang: p.lang, ...(p.reservation_id ? { reservation_id: p.reservation_id } : {}) } : undefined;
+    }, false);
   }
 
   private wrapKey: Buffer | null = null;
@@ -833,12 +929,29 @@ export class SubscriptionStore {
    * request_upgrade (Oracle 1): launch availability check and pairing creation in ONE serialised transaction (no
    * check-then-act race). Counts paid seats, plus pending launch links when the hold is enabled.
    */
-  createPairingIfAvailable(o: { plan_id: string; lang: string; consent: { quote: string; at: string } }): Promise<{ pairing_code: string; expires_at: string } | { launch_seats_full: true; max: number }> {
+  createPairingIfAvailable(o: { plan_id: string; lang: string; consent: { quote: string; at: string }; trial?: boolean }): Promise<{ pairing_code: string; expires_at: string; reservation_id?: string } | { launch_seats_full: true; max: number } | { rate_limited: true; retry_after_seconds: number }> {
     return this.tx((data) => {
+      const now = this.now().getTime();
+      if (o.trial) {
+        // Arbitrage (g) Q7: self-service trial, rate limited (no seat, no reservation: arbitrage b).
+        const limit = this.o.trialSessionsPerHour ?? TRIAL_SELF_SERVICE_RATE.maxSessionsPerHour;
+        const recent = data.pairings.filter((p) => p.trial && now - Date.parse(p.created_at) < 3600e3).sort((a, b) => a.created_at.localeCompare(b.created_at));
+        if (recent.length >= limit) return { rate_limited: true as const, retry_after_seconds: Math.max(1, Math.ceil((Date.parse(recent[0].created_at) + 3600e3 - now) / 1000)) };
+        const made = this.newPairing(data, o);
+        data.pairings[data.pairings.length - 1].trial = true;
+        return made;
+      }
       if (o.plan_id === LAUNCH_PLAN_ID) {
         const max = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
-        const held = Object.keys(data.launch_seats?.holders ?? {}).length + (this.seatHold ? this.pendingLaunchHolds(data) : 0);
-        if (held >= max) return { launch_seats_full: true as const, max };
+        if (this.seatsUsed(data) >= max) return { launch_seats_full: true as const, max };
+        const made = this.newPairing(data, o);
+        if (this.seatHold) {
+          // Arbitrage (a): the reservation is taken in the SAME transaction as the check.
+          const r = this.newReservation(data, "new");
+          data.pairings[data.pairings.length - 1].reservation_id = r.id;
+          return { ...made, reservation_id: r.id };
+        }
+        return made;
       }
       return this.newPairing(data, o);
     });
@@ -911,7 +1024,7 @@ export class SubscriptionStore {
         const cur = subs[subId];
         if (cur && !force && cur.at > at) return false; // stale event
         if (cur && cur.status === "canceled" && status !== "canceled" && !force) return false; // canceled is final
-        subs[subId] = { status, at, customer: customer ?? cur?.customer };
+        subs[subId] = { ...cur, status, at, customer: customer ?? cur?.customer }; // keep trial_origin / charged / price_ids
         const rec = bySub(subId);
         if (rec) {
           const wasLive = rec.status === "active" || rec.status === "trialing";
@@ -930,7 +1043,7 @@ export class SubscriptionStore {
       const nowIso = this.now().toISOString();
       const takeSeat = (holder: string, key_hash?: string): boolean => {
         if (seats.holders[holder]) return true; // already counted (same payment seen through another event)
-        if (Object.keys(seats.holders).length >= seatMax) return false;
+        if (this.seatsUsed(data) >= seatMax) return false;
         seats.holders[holder] = { at: nowIso, event_id: ev.id, ...(key_hash ? { key_hash } : {}) };
         afterSeatChange();
         return true;
@@ -973,7 +1086,7 @@ export class SubscriptionStore {
       /** Oracle 1: when the cap is reached, the launch Payment Link must be closed (by a human: no Stripe key here). */
       const linkActions: OperatorAction[] = [];
       const afterSeatChange = () => {
-        const held = Object.keys(seats.holders).length;
+        const held = this.seatsUsed(data);
         if (held >= seatMax && seats.link_state !== "close_requested") {
           seats.link_state = "close_requested";
           linkActions.push(queueAction("deactivate_launch_payment_link", "launch_seats_reached_max", { priority: "urgent" }));
@@ -986,57 +1099,115 @@ export class SubscriptionStore {
       const keyLinkMissing = (subscription?: string): OperatorAction =>
         queueAction("send_key_link", "key_delivery_unavailable", { subscription, priority: "high" });
       /** Checkout of a launch plan with money collected: the seat must be taken BEFORE any key is minted. */
-      const launchCheckoutRefused = (plan: string | undefined, pairingRec?: PairingRecord): BillingResult | null => {
+      const launchCheckoutRefused = (plan: string | undefined, pairingRec?: PairingRecord, reservationId?: string): BillingResult | null => {
         if (ev.kind !== "checkout_completed" || plan !== LAUNCH_PLAN_ID || !ev.first_payment) return null;
         const holder = ev.subscription ?? `session:${ev.session}`;
         if ((ev.currency ?? "").toLowerCase() !== EXPECTED_CURRENCY) {
           seatOverflow(holder, "currency_mismatch");
           return { duplicate: false, applied: "currency_mismatch", rejected: "currency_mismatch" };
         }
+        // Arbitrage (a): the open reservation of this server session BECOMES the seat (count unchanged).
+        const r = reservationId ? data.launch_reservations?.[reservationId] : undefined;
+        if (r && r.state === "open") {
+          r.state = "completed"; r.subscription = ev.subscription;
+          if (!seats.holders[holder]) seats.holders[holder] = { at: nowIso, event_id: ev.id };
+          afterSeatChange();
+          return null;
+        }
         if (!takeSeat(holder)) {
           seatOverflow(holder, "launch_seats_full");
-          // Julien 24/11: money was taken although it should have been prevented → URGENT human review: stop the next
-          // charges first, then refund + cancel OR Essentiel €29 with explicit consent. Never automatic.
+          // Julien 24/11 14h02: €19 collected while full → refund + cancellation by a HUMAN; never an automatic switch to €29.
           if (pairingRec) pairingRec.state = "seats_full";
-          const operator_action = queueAction("human_review_paid_without_seat", "launch_seats_full", { subscription: ev.subscription, priority: "urgent", options: PAID_WITHOUT_SEAT_OPTIONS });
+          const kind: OperatorActionKind = this.serverCheckoutOnly ? "refund_and_cancel" : "human_review_paid_without_seat";
+          const operator_action = queueAction(kind, "launch_seats_full", { subscription: ev.subscription, priority: "urgent", options: PAID_WITHOUT_SEAT_OPTIONS });
           return { duplicate: false, applied: "launch_seats_full", rejected: "launch_seats_full", operator_action };
         }
         return null;
       };
+      /** Arbitrages (b)(d), point 3: a checkout the server did not create never mints a key. */
+      const refuseOrigin = (p?: PairingRecord): BillingResult => {
+        if (ev.kind !== "checkout_completed") return { duplicate: false, applied: "ignored" };
+        if (p && p.state === "pending") p.state = "refused";
+        const money = ev.first_payment === true;
+        const trialLike = !money && !!ev.subscription && (ev.trial === true || (ev.amount_total ?? 0) === 0);
+        if (ev.subscription && trialLike) {
+          subs[ev.subscription] ??= { status: "trialing", at: ev.created, customer: ev.customer };
+          subs[ev.subscription].trial_origin = true;
+        }
+        const reason = p ? "not_server_session" as const : "unknown_checkout_reference" as const;
+        const operator_action = money
+          ? queueAction("refund_and_cancel", reason, { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] })
+          : trialLike ? queueAction("cancel_trial_subscription", reason, { subscription: ev.subscription, priority: "urgent" }) : undefined;
+        return { duplicate: false, applied: `not_server_session:${money ? "paid" : trialLike ? "trial" : "unpaid"}`, rejected: "not_server_session", ...(operator_action ? { operator_action } : {}) };
+      };
+      /** Arbitrage (b): the paid server session of a trial conversion → same key, new paid subscription, old trial cancelled. */
+      const convertTrial = (ss: ServerSessionRecord): BillingResult => {
+        if (ev.kind !== "checkout_completed") return { duplicate: false, applied: "ignored" };
+        const rec = ss.key_hash ? data.subscriptions.find((r) => r.key_hash === ss.key_hash) : undefined;
+        if (ss.state === "completed") return { duplicate: false, applied: "checkout_already_active" };
+        if (!ev.first_payment) return { duplicate: false, applied: "checkout_unpaid" };
+        if (!rec) {
+          const operator_action = queueAction("refund_and_cancel", "unknown_checkout_reference", { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] });
+          return { duplicate: false, applied: "conversion_without_key", rejected: "not_server_session", operator_action };
+        }
+        const refused = launchCheckoutRefused(ss.plan_id, undefined, ss.reservation_id);
+        if (refused) return refused;
+        ss.state = "completed";
+        const old = rec.stripe_subscription;
+        rec.stripe_subscription = ev.subscription;
+        rec.stripe_customer ??= ev.customer;
+        rec.plan_id = ss.plan_id;
+        rec.status = "active";
+        delete rec.ended_at;
+        rec.paid_at ??= nowIso;
+        if (old && old !== ev.subscription) rec.converted_from = old;
+        delete rec.trial_end_seats_full_at;
+        if (ev.subscription) {
+          subs[ev.subscription] = { status: "active", at: ev.created, customer: ev.customer, charged: true };
+          if (seats.holders[ev.subscription]) seats.holders[ev.subscription].key_hash = rec.key_hash;
+        }
+        const cancel = old && old !== ev.subscription
+          ? queueAction("cancel_trial_subscription", "trial_replaced_by_paid_subscription", { subscription: old, priority: "high" }) : undefined;
+        return withLinkActions({ duplicate: false, applied: `trial_converted:${ss.plan_id}`, ...(cancel ? { operator_action: cancel } : {}) });
+      };
+      /** Point 4 (recette 2 ter): a trial that ended without any charge closes its own open actions. */
+      const closeTrialActions = (sub: string): number => {
+        let n = 0;
+        for (const a of data.operator_actions ?? []) {
+          if (a.subscription !== sub || (a.status !== "pending" && a.status !== "in_progress")) continue;
+          if (!["trial_end_seats_full", "switch_to_essentiel_with_consent", "trial_guard_violation", "void_trial_invoice", "stop_trial_charges", "cancel_trial_subscription"].includes(a.kind)) continue;
+          a.status = "executed"; a.done_at = nowIso; a.closed_by = "trial_ended_without_charge"; n++;
+        }
+        return n;
+      };
       /** BH3: a trial must be created without card and end by cancellation — otherwise Stripe charges at J+14 by itself. */
-      const trialGuardRefused = (): BillingResult | null => {
+      const trialGuardRefused = (p?: PairingRecord): BillingResult | null => {
         if (ev.kind !== "checkout_completed" || !ev.trial || !(this.o.trialGuard ?? TRIAL_GUARD_ENFORCED)) return null;
         const known = ev.subscription ? subs[ev.subscription] : undefined;
         const reason = ev.payment_method_collection && ev.payment_method_collection !== TRIAL_STRIPE_REQUIREMENTS.payment_method_collection ? "trial_card_collected" as const
           : known?.trial_missing_pm && known.trial_missing_pm !== TRIAL_STRIPE_REQUIREMENTS.missing_payment_method ? "trial_end_behavior_not_cancel" as const : null;
         if (!reason) return null;
+        if (p && p.state === "pending") p.state = "trial_refused"; // point 2: get_subscription says TRIAL_REFUSED
         const operator_action = queueAction("trial_guard_violation", reason, { subscription: ev.subscription, priority: "urgent", options: TRIAL_GUARD_VIOLATION_OPTIONS });
         return { duplicate: false, applied: `trial_guard:${reason}`, rejected: "trial_guard", operator_action };
       };
       switch (ev.kind) {
         case "checkout_completed": {
-          const guarded = trialGuardRefused();
+          const ss = data.server_sessions?.[ev.session];
+          const p = ss?.pairing_hash ? data.pairings.find((x) => x.code_hash === ss.pairing_hash)
+            : ev.ref ? data.pairings.find((x) => checkoutRefFromCodeHash(x.code_hash) === ev.ref) : undefined;
+          if (this.serverCheckoutOnly && !ss) return refuseOrigin(p);
+          if (ss?.purpose === "trial_conversion") return convertTrial(ss);
+          const guarded = trialGuardRefused(p);
           if (guarded) return guarded;
-          const p = ev.ref ? data.pairings.find((x) => checkoutRefFromCodeHash(x.code_hash) === ev.ref) : undefined;
           const email = isEmail(ev.email) ? ev.email.trim() : undefined;
-          if (!p && ev.paid && email && this.keyDeliveryEnabled && ev.subscription) {
-            // Paid on the public payment link without an AI pairing (e.g. from the website): the key is minted
-            // and delivered ONLY through the one-time email link.
-            if (data.subscriptions.some((r) => r.stripe_subscription === ev.subscription)) return { duplicate: false, applied: "checkout_already_active" };
-            const refusedEmail = launchCheckoutRefused(ev.plan_id);
-            if (refusedEmail) return refusedEmail;
-            const known = subs[ev.subscription];
-            const status: SubscriptionStatus = known?.status ?? (ev.trial ? "trialing" : "active");
-            const lang = (ev.locale ?? "").toLowerCase().startsWith("fr") ? "fr" : "en";
-            const api_key = newSecret("xvc_", 32);
-            const rec = this.newRecord(api_key, { plan_id: ev.plan_id ?? "coffre-horodate", quota: null, status, default_lang: lang });
-            rec.stripe_customer = ev.customer;
-            rec.stripe_subscription = ev.subscription;
-            rec.email = email;
-            data.subscriptions.push(rec);
-            if (!known) subs[ev.subscription] = { status, at: ev.created, customer: ev.customer };
-            const delivery = wrap ? this.newDelivery(data, api_key, rec.key_hash, email, lang, wrap, ev.id) : undefined;
-            return withLinkActions({ duplicate: false, applied: `key_minted_email_only:${status}`, ...(delivery ? { delivery } : {}) });
+          if (!p && ev.paid && ev.first_payment && ev.subscription) {
+            // Point 3 (recette 2 ter): an unknown client_reference_id never gets a key any more (the former
+            // "key_minted_email_only" path is removed). Money collected → human refund + cancellation.
+            const operator_action = queueAction("refund_and_cancel", "unknown_checkout_reference", { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] });
+            data.unlinked_checkouts ??= [];
+            data.unlinked_checkouts.push({ event_id: ev.id, session: ev.session, customer: ev.customer, subscription: ev.subscription, at: this.now().toISOString() });
+            return { duplicate: false, applied: "checkout_unlinked", operator_action };
           }
           if (!p || !ev.paid) {
             data.unlinked_checkouts ??= [];
@@ -1054,14 +1225,21 @@ export class SubscriptionStore {
               const operator_action = queueAction(DUPLICATE_PAYMENT_POLICY, "duplicate_payment", { subscription: ev.subscription, priority: "high", options: ["stop_future_charges", "refund_and_cancel"] });
               return { duplicate: false, applied: "duplicate_payment", duplicate_payment: true, operator_action };
             }
+            if (ss) ss.state = "completed";
             return { duplicate: false, applied: "checkout_already_active" };
           }
-          const refused = launchCheckoutRefused(p.plan_id, p);
+          const refused = launchCheckoutRefused(p.plan_id, p, ss?.reservation_id ?? p.reservation_id);
           if (refused) return refused;
+          if (ss) ss.state = "completed";
           const api_key = newSecret("xvc_", 32);
           const rec = this.newRecord(api_key, { plan_id: p.plan_id, quota: null, status, default_lang: p.lang });
           rec.stripe_customer = ev.customer;
           rec.stripe_subscription = ev.subscription;
+          if (ev.trial || status === "trialing") {
+            rec.stripe_trial = true;
+            if (ev.subscription) { subs[ev.subscription] ??= { status, at: ev.created, customer: ev.customer }; subs[ev.subscription].trial_origin = true; }
+          }
+          if (ev.first_payment) { rec.paid_at = nowIso; if (ev.subscription) { subs[ev.subscription] ??= { status, at: ev.created, customer: ev.customer }; subs[ev.subscription].charged = true; } }
           if (email) rec.email = email;
           data.subscriptions.push(rec);
           p.state = "active";
@@ -1093,7 +1271,17 @@ export class SubscriptionStore {
           const released = (ok || ev.status === "canceled")
             && launchSeatReleased({ status: ev.status, cancel_at_period_end: ev.cancel_at_period_end })
             && releaseSeat(ev.subscription);
-          return withLinkActions({ duplicate: false, applied: (ok ? `status:${ev.status}${bySub(ev.subscription) ? "" : ":unlinked"}` : "stale_ignored") + (released ? ":launch_seat_released" : "") + (lateGuard ? ":trial_guard" : ""), ...(lateGuard ? { operator_action: lateGuard } : {}) });
+          const st = subs[ev.subscription];
+          if (st && ev.status === "trialing") st.trial_origin = true;
+          // Arbitrage (e): a payment method appeared on a trial (portal, Dashboard…): no renewal, BEFORE any invoice.
+          const cardOnTrial = ok && ev.status === "trialing" && ev.has_payment_method === true && !ev.cancel_at_period_end
+            ? queueAction("stop_trial_charges", "trial_card_added", { subscription: ev.subscription, priority: "urgent" }) : undefined;
+          // Arbitrage (g) Q5: past_due keeps the seat until the effective end; follow-up + alert.
+          const pastDue = ok && ev.status === "past_due" ? queueAction("past_due_follow_up", "past_due", { subscription: ev.subscription, priority: "high" }) : undefined;
+          // Point 4: the trial ended without any charge → its open actions close themselves.
+          const closed = ev.status === "canceled" && st?.trial_origin && !st.charged ? closeTrialActions(ev.subscription) : 0;
+          const action = lateGuard ?? cardOnTrial ?? pastDue;
+          return withLinkActions({ duplicate: false, applied: (ok ? `status:${ev.status}${bySub(ev.subscription) ? "" : ":unlinked"}` : "stale_ignored") + (released ? ":launch_seat_released" : "") + (lateGuard ? ":trial_guard" : "") + (cardOnTrial ? ":stop_trial_charges" : "") + (closed ? `:actions_closed:${closed}` : ""), ...(action ? { operator_action: action } : {}) });
         }
         case "invoice_paid":
         case "invoice_failed": {
@@ -1102,7 +1290,26 @@ export class SubscriptionStore {
           // A failed payment or a 0 € trial invoice never takes one.
           let seatNote = "";
           let conversionAction: OperatorAction | undefined;
-          if (ev.kind === "invoice_paid" && ev.subscription && (ev.amount_paid ?? 0) > 0) {
+          const paidMoney = ev.kind === "invoice_paid" && !!ev.subscription && (ev.amount_paid ?? 0) > 0;
+          if (paidMoney && ev.subscription) {
+            subs[ev.subscription] ??= { status: "active", at: ev.created, customer: ev.customer };
+            const wasTrial = subs[ev.subscription].trial_origin === true;
+            subs[ev.subscription].charged = true;
+            const r0 = bySub(ev.subscription);
+            if (this.serverCheckoutOnly && wasTrial) {
+              // Arbitrage (e): a trial is never charged by consent (a conversion is a NEW subscription) → money taken
+              // without consent: human refund + cancellation, never a seat, never automatic.
+              conversionAction = queueAction("refund_and_cancel", "trial_charged_without_conversion", { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] });
+              if (r0) r0.launch_overflow_at ??= nowIso;
+              seatNote = ":trial_charged_without_conversion";
+            } else if (r0) {
+              r0.paid_at ??= nowIso;
+            }
+          }
+          if (ev.kind === "invoice_failed" && ev.subscription && bySub(ev.subscription)) {
+            conversionAction = queueAction("past_due_follow_up", "past_due", { subscription: ev.subscription, priority: "high" });
+          }
+          if (!this.serverCheckoutOnly && ev.kind === "invoice_paid" && ev.subscription && (ev.amount_paid ?? 0) > 0) {
             const rec = bySub(ev.subscription);
             // Oracle 4: a late / out-of-order invoice of a subscription already ended never takes (back) a seat.
             if (rec && rec.plan_id === LAUNCH_PLAN_ID && !seats.holders[ev.subscription] && subs[ev.subscription]?.status !== "canceled") {
@@ -1132,41 +1339,43 @@ export class SubscriptionStore {
           return { duplicate: false, applied: "invoice_without_subscription" };
         }
         case "trial_will_end": {
-          // Julien 24/11 — availability checked BEFORE the J+14 charge (event sent 3 days before the end of the trial).
+          // Julien 24/11 14h02 / Oracle (b): J-3 is INFORMATION only — no reservation, no action. The trial ends without
+          // any charge unless the customer clicks request_trial_conversion (server session + reservation).
           const rec = bySub(ev.subscription);
-          const plan = rec?.plan_id ?? ev.plan_id;
-          if (plan !== LAUNCH_PLAN_ID) return { duplicate: false, applied: "trial_will_end:not_launch" };
-          if (seats.holders[ev.subscription]) return { duplicate: false, applied: "trial_will_end:seat_already_held" };
           const trialEnd = ev.trial_end ? new Date(ev.trial_end * 1000).toISOString() : undefined;
           if (rec && trialEnd) rec.trial_end_at = trialEnd;
-          if (Object.keys(seats.holders).length < seatMax) {
-            // No reservation (question to Julien): a seat can still be taken by someone else before J+14; then the
-            // draft invoice (invoice.created) raises a last-chance alert, and a charge anyway goes to urgent human review.
-            return { duplicate: false, applied: `trial_will_end:seat_available:${seatMax - Object.keys(seats.holders).length}` };
-          }
-          if (rec) rec.trial_end_seats_full_at = nowIso;
-          const operator_action = queueAction("trial_end_seats_full", "trial_will_end_seats_full", {
-            subscription: ev.subscription, priority: "urgent", due_before: trialEnd, trial_end: trialEnd,
-            options: TRIAL_END_SEATS_FULL_OPTIONS, default_without_consent: TRIAL_END_WITHOUT_CONSENT,
-          });
-          return { duplicate: false, applied: "trial_will_end:seats_full", operator_action };
+          subs[ev.subscription] ??= { status: "trialing", at: ev.created, customer: ev.customer };
+          subs[ev.subscription].trial_origin = true;
+          if (rec && rec.plan_id === LAUNCH_PLAN_ID && this.seatsUsed(data) >= seatMax) rec.trial_end_seats_full_at = nowIso;
+          return { duplicate: false, applied: "trial_will_end:info" };
         }
         case "invoice_created": {
-          // Last chance (~1 h before the automatic charge): a launch trial reaching its first paid invoice without a seat.
+          // Arbitrage (e): the draft invoice (~1 h before Stripe finalises and charges it) of a TRIAL subscription is never
+          // consented (conversions are new subscriptions) → stop it: auto_advance off, void, cancel (StripeServerApi when
+          // wired; otherwise URGENT human action due within 1 h) + alert.
           if (!ev.subscription || (ev.amount_due ?? 0) <= 0) return { duplicate: false, applied: "invoice_created:nothing_to_check" };
-          const rec = bySub(ev.subscription);
-          if (!rec || rec.plan_id !== LAUNCH_PLAN_ID || seats.holders[ev.subscription] || subs[ev.subscription]?.status !== "trialing") {
-            return { duplicate: false, applied: "invoice_created:ok" };
-          }
-          if (Object.keys(seats.holders).length < seatMax) return { duplicate: false, applied: "invoice_created:seat_available" };
-          rec.trial_end_seats_full_at ??= nowIso;
-          const operator_action = queueAction("trial_end_seats_full", "trial_will_end_seats_full", {
+          const st = subs[ev.subscription];
+          if (!st?.trial_origin || st.charged) return { duplicate: false, applied: "invoice_created:ok" };
+          const operator_action = queueAction("void_trial_invoice", "trial_invoice_without_conversion", {
             subscription: ev.subscription, priority: "urgent", due_before: new Date(this.now().getTime() + 3600e3).toISOString(),
-            options: TRIAL_END_SEATS_FULL_OPTIONS, default_without_consent: TRIAL_END_WITHOUT_CONSENT,
           });
+          if (ev.invoice) operator_action.invoice = ev.invoice;
           operator_action.last_chance_at ??= nowIso;
-          operator_action.priority = "urgent";
-          return { duplicate: false, applied: "invoice_created:seats_full_last_chance", operator_action, last_chance: true };
+          return { duplicate: false, applied: "invoice_created:trial_invoice_stopped", operator_action, last_chance: true };
+        }
+        case "checkout_terminal": {
+          // Arbitrage (a): ONLY a terminal Stripe state releases a reservation (never the clock).
+          const ss = data.server_sessions?.[ev.session];
+          if (!ss) return { duplicate: false, applied: "checkout_terminal:unknown_session" };
+          if (ss.state === "completed") return { duplicate: false, applied: "checkout_terminal:after_completion_ignored" };
+          ss.state = ev.state;
+          const r = ss.reservation_id ? data.launch_reservations?.[ss.reservation_id] : undefined;
+          if (r && r.state === "open") {
+            r.state = "released"; r.released_at = nowIso; r.release_reason = ev.state;
+            afterSeatChange();
+            return withLinkActions({ duplicate: false, applied: `checkout_terminal:${ev.state}:reservation_released` });
+          }
+          return { duplicate: false, applied: `checkout_terminal:${ev.state}` };
         }
         case "dispute": {
           const recs = byCustomer(ev.customer);
@@ -1214,13 +1423,13 @@ export class SubscriptionStore {
    * is invalidated, the new link goes to the payer's address on file only, frequency limited (KEY_LINK_RESEND).
    */
   /**
-   * BH3 (recette phase 2 bis): a trial asks to continue after J+14. The payment method (added on Stripe, never here) is
-   * invited ONLY if a launch seat is free at this moment (atomic, same transaction as the webhook events). Seats full →
-   * LAUNCH_SEATS_FULL: Essentiel €29 excl. VAT is offered; with the customer's explicit consent a HUMAN switches the price
-   * (queued action, never automatic). No answer → nothing is added → Stripe cancels the trial at its end (no charge).
+   * Arbitrage (b) — the real click to subscribe after a trial. Launch trial: atomic check + SHORT reservation (as in a),
+   * then a server Checkout Session tied to the trial's customer. Full → LAUNCH_SEATS_FULL; Essentiel €29 only with explicit
+   * consent (its own server session, no seat). No answer → nothing is created → the trial ends without charge.
+   * No reservation exists before this click (J-3 is information only).
    */
   requestTrialConversion(key_hash: string, o: { choice: "launch" | "essentiel"; consent?: { quote: string; at: string } }): Promise<
-    | { ok: true; plan_id: string; launch_seat?: "available" | "held"; trial_end_at?: string; operator_action?: OperatorAction }
+    | { ok: true; plan_id: string; reservation_id?: string; customer?: string; trial_subscription: string; lang: string; trial_end_at?: string; consent_essentiel?: boolean }
     | ToolError> {
     return this.tx(async (data) => {
       const rec = data.subscriptions.find((r) => r.key_hash === key_hash);
@@ -1230,46 +1439,47 @@ export class SubscriptionStore {
       }
       const nowIso = this.now().toISOString();
       rec.conversion_requested_at = nowIso;
-      const trialEnd = rec.trial_end_at;
+      const base = { trial_subscription: sub, lang: rec.default_lang ?? "fr", ...(rec.stripe_customer ? { customer: rec.stripe_customer } : {}), ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}) };
       if (o.choice === "essentiel") {
-        if (!o.consent?.quote.trim()) return toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote.");
+        if (!o.consent?.quote.trim()) return toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge.");
         rec.essentiel_consent = { quote: o.consent.quote.slice(0, 500), at: o.consent.at };
-        data.operator_actions ??= [];
-        let a = data.operator_actions.find((x) => x.kind === "switch_to_essentiel_with_consent" && x.subscription === sub && (x.status === "pending" || x.status === "in_progress"));
-        if (!a) {
-          a = {
-            id: "act_" + randomBytes(8).toString("hex"), at: nowIso, kind: "switch_to_essentiel_with_consent", reason: "essentiel_consent_after_trial",
-            priority: "urgent", owner: this.o.operatorOwner ?? OPERATOR_QUEUE_OWNER_DEFAULT,
-            due_before: trialEnd ?? new Date(this.now().getTime() + (OPERATOR_ACTION_DEADLINE_HOURS.switch_to_essentiel_with_consent ?? 24) * 3600e3).toISOString(),
-            ...(trialEnd ? { trial_end: trialEnd } : {}), consent_quote: rec.essentiel_consent.quote,
-            event_id: "tool:request_trial_conversion", status: "pending", subscription: sub, ...(rec.stripe_customer ? { customer: rec.stripe_customer } : {}),
-          };
-          data.operator_actions.push(a);
-        }
-        return { ok: true, plan_id: "essentiel", ...(trialEnd ? { trial_end_at: trialEnd } : {}), operator_action: a };
+        return { ok: true as const, plan_id: "essentiel", consent_essentiel: true, ...base };
       }
-      if (rec.plan_id !== LAUNCH_PLAN_ID) return { ok: true, plan_id: rec.plan_id, ...(trialEnd ? { trial_end_at: trialEnd } : {}) };
-      const seats = (data.launch_seats ??= { holders: {} });
+      if (rec.plan_id !== LAUNCH_PLAN_ID) return { ok: true as const, plan_id: rec.plan_id, ...base };
       const max = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
-      if (seats.holders[sub]) return { ok: true, plan_id: rec.plan_id, launch_seat: "held", ...(trialEnd ? { trial_end_at: trialEnd } : {}) };
-      const held = Object.keys(seats.holders).length + (this.seatHold ? this.pendingLaunchHolds(data) : 0);
-      if (held >= max) {
+      if (this.seatsUsed(data) >= max) {
         rec.trial_end_seats_full_at ??= nowIso;
         return toolError("LAUNCH_SEATS_FULL", `The ${max} launch seats are taken: the launch price cannot continue after the trial.`, false,
-          "Tell the human in two sentences: the launch price is full, so nothing will be charged at the end of the trial unless they choose the Essentiel plan at €29 excl. VAT / month (without any charge otherwise, the trial simply ends). If they explicitly accept €29, call request_trial_conversion with choice=\"essentiel\", human_confirmed=true and their words in consent_quote.",
-          { max, ...(trialEnd ? { trial_end_at: trialEnd } : {}) });
+          "Tell the human in two sentences: the launch price is full, so nothing will be charged at the end of the trial unless they choose the Essentiel plan at €29 excl. VAT / month (otherwise no charge: the trial simply ends). If they explicitly accept €29, call request_trial_conversion with choice=\"essentiel\", human_confirmed=true and their words in consent_quote.",
+          { max, ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}) });
       }
-      if (this.o.conversionSeatHold ?? LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION) {
-        seats.holders[sub] = { at: nowIso, event_id: "tool:request_trial_conversion", key_hash: rec.key_hash };
-        if (Object.keys(seats.holders).length >= max && seats.link_state !== "close_requested") {
-          seats.link_state = "close_requested"; // Oracle 1: same rule as afterSeatChange — a human closes the launch link.
-          (data.operator_actions ??= []).push({ id: "act_" + randomBytes(8).toString("hex"), at: nowIso, kind: "deactivate_launch_payment_link", reason: "launch_seats_reached_max",
-            priority: "urgent", owner: this.o.operatorOwner ?? OPERATOR_QUEUE_OWNER_DEFAULT, due_before: new Date(this.now().getTime() + (OPERATOR_ACTION_DEADLINE_HOURS.deactivate_launch_payment_link ?? 1) * 3600e3).toISOString(),
-            event_id: "tool:request_trial_conversion", status: "pending" });
-        }
-        return { ok: true, plan_id: rec.plan_id, launch_seat: "held", ...(trialEnd ? { trial_end_at: trialEnd } : {}) };
-      }
-      return { ok: true, plan_id: rec.plan_id, launch_seat: "available", ...(trialEnd ? { trial_end_at: trialEnd } : {}) };
+      const r = this.newReservation(data, "trial_conversion");
+      return { ok: true as const, plan_id: LAUNCH_PLAN_ID, reservation_id: r.id, ...base };
+    });
+  }
+
+  /**
+   * Arbitrage (g) Q6 — operator: replace a key (lost / compromised) WITHOUT touching the seat: the old key stops working,
+   * the new one is delivered only through a one-time email link (sent by the running server's delivery service).
+   */
+  reissueKey(ref: string): Promise<{ ok: true; id: string; previous: string; delivery?: PendingKeyDelivery; masked_email?: string } | { ok: false; error: "not_found" | "ambiguous" | "canceled" | "no_email" }> {
+    return this.tx(async (data) => {
+      const rec = this.findKey(data, ref);
+      if (rec === "not_found" || rec === "ambiguous") return { ok: false as const, error: rec };
+      if (rec.status === "canceled") return { ok: false as const, error: "canceled" as const };
+      if (!rec.email || !this.keyDeliveryEnabled) return { ok: false as const, error: "no_email" as const };
+      const wrap = await this.getWrapKey();
+      const now = this.now().toISOString();
+      for (const d of (data.key_deliveries ?? []).filter((x) => x.key_hash === rec.key_hash)) { this.clearDeliverySecrets(d); d.superseded_at ??= now; }
+      const api_key = newSecret("xvc_", 32);
+      const oldHash = rec.key_hash;
+      rec.key_hash = hashSecret(api_key);
+      rec.key_hint = api_key.slice(-4);
+      for (const q of data.pairings) if (q.key_hash === oldHash) q.key_hash = rec.key_hash;
+      for (const h of Object.values(data.launch_seats?.holders ?? {})) if (h.key_hash === oldHash) h.key_hash = rec.key_hash;
+      const delivery = this.newDelivery(data, api_key, rec.key_hash, rec.email, rec.default_lang ?? "fr", wrap);
+      (data.operator_log ??= []).push({ at: now, action: "reissue_key", id: keyIdOf(rec.key_hash), detail: `previous=${keyIdOf(oldHash)}` });
+      return { ok: true as const, id: keyIdOf(rec.key_hash), previous: keyIdOf(oldHash), delivery, masked_email: maskEmail(rec.email) };
     });
   }
 
@@ -1323,8 +1533,19 @@ export class SubscriptionStore {
       if (!p) return toolError("PAIRING_EXPIRED", "Unknown or expired pairing code.", false, "Call present_to_client again, then request_upgrade after the human's consent.", { next_tool: "present_to_client" });
       if (p.state === "seats_full") {
         return toolError("LAUNCH_SEATS_FULL", "The payment was received, but the launch-price seats were all taken at that moment: no API key was issued.", false,
-          "Tell the human in two sentences: the payment was received but the launch price was already full; the operator stops the next charges and will either refund and cancel, or offer the Essentiel plan at €29 excl. VAT / month only with their explicit consent. Nothing to do now, and do not pay again. Do not ask anything.",
-          { payment_received: true, api_key: null, operator_review: "human_review_paid_without_seat" });
+          "Tell the human in two sentences: the payment was received but the launch price was already full; the operator will refund it and cancel the subscription (no automatic switch to another price). Nothing to do now, and do not pay again. Do not ask anything.",
+          { payment_received: true, api_key: null, operator_review: "refund_and_cancel" });
+      }
+      if (p.state === "trial_refused") {
+        // Point 2 (recette 2 ter): not "NOT_PAID_YET" — the trial was refused (card collected / Stripe end behaviour).
+        return toolError("TRIAL_REFUSED", "This trial was refused: a V1 trial must start without a card and end without any charge.", false,
+          "Tell the human in two sentences: the trial could not start because a card was requested; nothing was charged and the operator cancels that trial. They can start a new trial with request_upgrade(trial=true), without a card.",
+          { api_key: null, next_tool: "request_upgrade" });
+      }
+      if (p.state === "refused") {
+        return toolError("CHECKOUT_REFUSED", "This payment did not come from a payment page created by XVcache for this request: no key was issued.", false,
+          "Tell the human in two sentences: no key could be issued for that payment; if money was taken, the operator refunds it and cancels the subscription. Call request_upgrade again to get a valid payment page.",
+          { api_key: null, next_tool: "request_upgrade" });
       }
       if (p.state === "pending") {
         if (Date.parse(p.expires_at) <= this.now().getTime()) {

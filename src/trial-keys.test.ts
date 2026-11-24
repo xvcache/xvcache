@@ -34,7 +34,7 @@ async function connect(url: string, apiKey?: string): Promise<Client> {
 async function setup(name: string) {
   const clock = { t: T0 };
   const dataDir = path.join(tmp, name);
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), () => new Date(clock.t));
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), () => new Date(clock.t), { checkoutOrigin: "legacy_any" as const });
   const witness = new HostedWitness({ dataDir, tsa: freeTsa(), ots: { enabled: false, calendars: [] }, batchWindowMs: 30, anchorMode: "window", onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir, port: 0 });
   return { clock, store, srv, dataDir };

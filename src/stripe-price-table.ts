@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { SubscriptionStore } from "./subscriptions.js";
-import { EXPECTED_CURRENCY, V1_PLAN_PRICES } from "./v1-rules.js";
+import { EXPECTED_CURRENCY, V1_PLAN_PRICES, PRICE_INTERVAL_DEFAULT } from "./v1-rules.js";
 
 /**
  * A2 — correspondence table used by the Stripe webhook to check that a paid
@@ -31,6 +31,8 @@ export type PriceTableEntry = {
   /** Smallest currency unit (e.g. 2900 = 29.00 EUR). */
   amount: number;
   currency: string;
+  /** Arbitrage (d): recurrence of the Stripe price (default "month"). */
+  interval?: "month" | "year";
 };
 
 export type PriceTable = {
@@ -190,7 +192,10 @@ export function validateStripePriceTable(v: unknown, source = "option"): PriceTa
       if (lookups.has(lookup_key)) return { ok: false, reason: "price_table_invalid", message: `duplicate lookup_key ${lookup_key}`, source };
       lookups.add(lookup_key);
     }
-    entries.push({ plan_id, price_id, lookup_key, amount: amount as number, currency });
+    const interval = row.interval === undefined ? undefined : row.interval;
+    // Arbitrage (d): V1 prices are monthly; anything else in the table is refused.
+    if (interval !== undefined && interval !== PRICE_INTERVAL_DEFAULT) return { ok: false, reason: "price_table_invalid", message: `entries[${i}].interval must be ${PRICE_INTERVAL_DEFAULT}`, source };
+    entries.push({ plan_id, price_id, lookup_key, amount: amount as number, currency, ...(interval ? { interval } : {}) });
   }
   return { ok: true, table: { livemode: o.livemode, entries }, source };
 }
