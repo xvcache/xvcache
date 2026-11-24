@@ -247,7 +247,7 @@
       },
       "includes": [
         "Everything in the free local journal",
-        "Timestamped proofs via certify_note: one batched timestamp (RFC 3161, qualified eIDAS with the qualified timestamp) + OpenTimestamps anchor, individual Merkle proof per note — price TBD"
+        "Timestamped proofs via certify_note: one batched timestamp (RFC 3161, qualified eIDAS timestamp in the planned subscription) + OpenTimestamps anchor, individual Merkle proof per note — price TBD"
       ],
       "limits": {
         "notes_per_month": {
