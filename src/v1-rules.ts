@@ -298,3 +298,30 @@ export function trialConversionPriceText(planId: string, lang: string | undefine
   const eur = Math.round((V1_PLAN_PRICES[planId]?.amount ?? V1_PLAN_PRICES.essentiel.amount) / 100);
   return { eur, text: (lang ?? "").toLowerCase().startsWith("fr") ? `${eur} € HT/mois` : `€${eur} excl. VAT/month` };
 }
+
+/**
+ * Julien 24/11/2026 16h23 (t244u): « La coupure dans les premières secondes reste un défaut bloquant. » A trial is no longer
+ * created through Checkout then patched: the server creates it DIRECTLY through the API, in ONE Stripe request that already
+ * carries the scheduled cancellation (POST /v1/subscriptions with cancel_at_period_end=true, trial_period_days=14,
+ * trial_settings.end_behavior.missing_payment_method=cancel), after POST /v1/customers. Each request has its own
+ * Idempotency-Key, persisted BEFORE the call, so a replay after a crash never creates a duplicate. If the subscription request
+ * fails, no subscription exists (a Stripe request is atomic); a customer alone can never be charged (no subscription, no card).
+ * payment_behavior=error_if_incomplete: if Stripe ever needed a payment at creation, the call fails and nothing is created.
+ */
+export const TRIAL_CREATION = Object.freeze({
+  mechanism: "api_subscription_created_with_cancel_at_period_end",
+  checkout: false,
+  payment_behavior: "error_if_incomplete",
+} as const);
+/** Stripe keeps an Idempotency-Key at least 24 h: automatic replays stop after 23 h (then a human checks Stripe). */
+export const TRIAL_CREATION_REPLAY_MAX_MS = 23 * 3600e3;
+/** Told to the human when the trial starts (no payment page any more). {email} = masked email. DRAFT — Sophie. */
+export const TRIAL_STARTED_TEXTS = Object.freeze({
+  fr: "Votre essai gratuit de 14 jours a commencé, sans carte et sans paiement. Votre clé d'accès vous est envoyée à {email} par un lien à usage unique. L'essai s'arrête tout seul au bout de 14 jours, sans aucun prélèvement.",
+  en: "Your 14-day free trial has started, with no card and no payment. Your access key is sent to {email} as a one-time link. The trial ends by itself after 14 days, with no charge at all.",
+});
+/** The trial needs an email (the key is only ever sent by email). DRAFT — Sophie. */
+export const EMAIL_REQUIRED_TEXTS = Object.freeze({
+  fr: "Pour démarrer l'essai, indiquez l'adresse e-mail à laquelle envoyer votre clé d'accès.",
+  en: "To start the trial, give the email address where your access key should be sent.",
+});

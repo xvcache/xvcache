@@ -433,6 +433,17 @@ async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptio
   }
 }
 
+/**
+ * Julien 16h23: actions born outside a webhook (trial creation through the API): same alert and same execution path as the
+ * webhook ones (preventive kinds run at once through the guarded executor; everything else stays for a human).
+ */
+export async function announceOperatorActions(actions: readonly OperatorAction[], d: { store: SubscriptionStore; stripeServerApi?: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void }, origin: string): Promise<void> {
+  const log = d.log ?? ((l) => process.stderr.write(`xvcache-billing ${JSON.stringify(l)}\n`));
+  for (const a of actions) {
+    await operatorAction(a, { id: origin, type: "server" }, { store: d.store, secret: undefined, onOperatorAlert: d.onOperatorAlert, stripeServerApi: d.stripeServerApi }, log);
+  }
+}
+
 type PreventiveDeps = { store: SubscriptionStore; stripeServerApi: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void };
 /** In-flight preventive actions, per store (one process may host several servers in tests). */
 const preventiveInFlightByStore = new WeakMap<SubscriptionStore, Set<string>>();
@@ -452,6 +463,8 @@ export function guardStripeServerApi(api: StripeServerApi, store: SubscriptionSt
   const need = async (sub: string) => { if (!(await store.xvcacheMarked(sub))) throw new XvcacheMarkError(sub); };
   return {
     createCheckoutSession: (p) => api.createCheckoutSession(p),
+    // Creation (not a mutation of an existing object): the request itself carries the XVcache mark (metadata).
+    createTrialSubscription: (p) => api.createTrialSubscription(p),
     async stopTrialInvoice(invoice: string, subscription: string, fromStep?: number, onStepDone?: StepDone) {
       await need(subscription);
       return api.stopTrialInvoice(invoice, subscription, fromStep, onStepDone);

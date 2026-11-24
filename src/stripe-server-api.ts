@@ -29,10 +29,30 @@ export type ServerCheckoutParams = {
 };
 export type ServerCheckoutSession = { id: string; url: string; expires_at: number };
 
+/** Julien 16h23: trial created directly by the API (no Checkout), cancellation scheduled in the creating request itself. */
+export type TrialSubscriptionParams = {
+  plan_id: string;
+  price_id: string;
+  email: string;
+  /** Persisted BEFORE the first call; "-customer" / "-subscription" are appended per request. */
+  idempotency_key: string;
+  /** Public reference of the pairing (xvr_…), never the key. */
+  trial_ref: string;
+  lang: string;
+  /** Sandbox recette only: a Stripe test clock (clock_…) for the customer. */
+  test_clock?: string;
+};
+export type TrialSubscriptionResult = { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number };
+
 /** Mockable executor. The hosted V1 server wires none (no Stripe key on the server). */
 export interface StripeServerApi {
   /** POST /v1/checkout/sessions */
   createCheckoutSession(p: ServerCheckoutParams): Promise<ServerCheckoutSession>;
+  /**
+   * Julien 16h23: POST /v1/customers then POST /v1/subscriptions (trialCustomerRequest, trialSubscriptionRequest), each with
+   * its Idempotency-Key. Throws StripeApiError (status undefined = network / response lost) on failure.
+   */
+  createTrialSubscription(p: TrialSubscriptionParams): Promise<TrialSubscriptionResult>;
   /**
    * Draft invoice of a trial that nobody agreed to pay: auto_advance=false, finalize without collection, void, cancel
    * (stopTrialInvoiceRequests). Starts at `fromStep` (retry after a partial failure: no second finalize); on failure throws
@@ -47,7 +67,7 @@ export interface StripeServerApi {
   cancelTrialSubscription(subscription: string): Promise<void>;
 }
 
-export type StripeRequest = { method: "POST" | "DELETE"; path: string; form: Record<string, string> };
+export type StripeRequest = { method: "POST" | "DELETE"; path: string; form: Record<string, string>; /** Idempotency-Key header */ idempotency_key?: string };
 export type StepDone = (stepsDone: number) => Promise<void> | void;
 
 /** Error of a Stripe call: HTTP status (undefined = network error) and index of the step that failed in a chain. */
@@ -116,6 +136,31 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
   return { method: "POST", path: "/v1/checkout/sessions", form: f };
 }
 
+/** Julien 16h23 — step 1: the trial's customer (email for Stripe's records; the key link is sent by XVcache). */
+export function trialCustomerRequest(p: TrialSubscriptionParams): StripeRequest {
+  const form: Record<string, string> = {
+    email: p.email,
+    "metadata[xvcache_origin]": "server", "metadata[plan_id]": p.plan_id, "metadata[trial_ref]": p.trial_ref,
+    "preferred_locales[0]": p.lang === "fr" ? "fr" : "en",
+  };
+  if (p.test_clock && /^clock_[A-Za-z0-9]+$/.test(p.test_clock)) form.test_clock = p.test_clock;
+  return { method: "POST", path: "/v1/customers", form, idempotency_key: `${p.idempotency_key}-customer` };
+}
+/**
+ * Julien 16h23 — step 2: the trial subscription, born with its cancellation at the end of the trial (no unprotected
+ * interval): cancel_at_period_end=true in the creating request. During a trial the current period ends at trial_end, so
+ * Stripe cancels it then, without invoice or proration, even with a card added and the server down. No payment method.
+ */
+export function trialSubscriptionRequest(p: TrialSubscriptionParams, customer: string): StripeRequest {
+  return { method: "POST", path: "/v1/subscriptions", idempotency_key: `${p.idempotency_key}-subscription`, form: {
+    customer, "items[0][price]": p.price_id, "items[0][quantity]": "1",
+    trial_period_days: String(TRIAL_DAYS), cancel_at_period_end: "true",
+    "trial_settings[end_behavior][missing_payment_method]": TRIAL_STRIPE_REQUIREMENTS.missing_payment_method,
+    payment_behavior: "error_if_incomplete", collection_method: "charge_automatically",
+    "metadata[xvcache_origin]": "server", "metadata[plan_id]": p.plan_id, "metadata[price_id]": p.price_id, "metadata[trial_ref]": p.trial_ref,
+  } };
+}
+
 /** Stop a draft trial invoice before Stripe finalises it (~1 h after invoice.created), then end the trial without charge. */
 export function stopTrialInvoiceRequests(invoice: string, subscription: string): StripeRequest[] {
   return [
@@ -134,7 +179,9 @@ export function cancelTrialSubscriptionRequest(subscription: string): StripeRequ
 
 /** The complete list: anything else (refunds, payment links, customers, prices, portal…) is NOT granted to the key. */
 export const RESTRICTED_KEY_ENDPOINTS: readonly { method: string; path: string; permission: string; why: string }[] = Object.freeze([
-  { method: "POST", path: "/v1/checkout/sessions", permission: "Checkout Sessions: Write", why: "server session after the atomic reservation (launch), Essentiel, self-service trial, trial conversion" },
+  { method: "POST", path: "/v1/checkout/sessions", permission: "Checkout Sessions: Write", why: "paid server sessions only: launch after the atomic reservation, Essentiel, trial conversion (trials no longer use Checkout)" },
+  { method: "POST", path: "/v1/customers", permission: "Customers: Write", why: "Julien 16h23: the customer of a trial created by the API (a subscription needs a customer); the server only ever creates (Stripe grants read/update with Write: accepted, never used)" },
+  { method: "POST", path: "/v1/subscriptions", permission: "Subscriptions: Write", why: "Julien 16h23: create the 14-day trial WITH cancel_at_period_end=true in the same request (no unprotected interval)" },
   { method: "POST", path: "/v1/invoices/:id", permission: "Invoices: Write", why: "auto_advance=false on the draft invoice of a trial without consented conversion" },
   { method: "POST", path: "/v1/invoices/:id/finalize", permission: "Invoices: Write", why: "finalise WITHOUT collection (auto_advance=false) so the invoice can be voided" },
   { method: "POST", path: "/v1/invoices/:id/void", permission: "Invoices: Write", why: "void that invoice (no charge)" },
@@ -148,7 +195,7 @@ export const RESTRICTED_KEY_PERMISSIONS: Readonly<Record<string, "Write" | "Read
   Refunds: "None",
   "Payment Links": "None",
   "Customer portal": "None",
-  Customers: "None",
+  Customers: "Write",
   Prices: "None",
   "Webhook Endpoints": "None",
 });

@@ -7,6 +7,10 @@ export type ToolErrorCode =
   | "CONSENT_REQUIRED"
   /** Julien 16h09: the trial conversion notice was not shown / « M’abonner maintenant » not confirmed at the price shown. */
   | "SUBSCRIBE_NOW_CONFIRMATION_REQUIRED"
+  /** Julien 16h23: a trial is created by the API and its key sent by email: an email is required. */
+  | "EMAIL_REQUIRED"
+  /** Julien 16h23: Stripe did not confirm the trial creation yet; replayed automatically with the same Idempotency-Key. */
+  | "TRIAL_PENDING"
   | "PLAN_UNKNOWN"
   | "BILLING_UNAVAILABLE"
   | "PAYMENT_REQUIRED"

@@ -12,9 +12,9 @@ import { HostedWitness, type HostedProof, type HostedVerification } from "./witn
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
 import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, type CheckoutDoneState } from "./v1-rules.js";
-import { isServerBilling } from "./server-checkout.js";
+import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, announceOperatorActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -176,7 +176,7 @@ function publicProof(p: HostedProof): Omit<HostedProof, never> {
   return p;
 }
 
-export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestListener; setBaseUrl(url: string): void; close(): void } {
+export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestListener; setBaseUrl(url: string): void; close(): void; /** Julien 16h23: replay pending trial creations (same Idempotency-Key). */ resumeTrials(): Promise<number> } {
   const priceTableLoad = resolveWebhookPriceTable({ priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath });
   if (!opts.stripePriceTable) opts.stripePriceTable = priceTableLoad;
   const pdfDir = path.join(opts.dataDir, "hosted", "pdf");
@@ -380,14 +380,15 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         lang: z.string().optional().describe(LANG_DESC),
         human_confirmed: z.boolean().optional(),
         consent_quote: z.string().optional(),
-        email: z.string().optional().describe("Only if already given; never ask"),
-        trial: z.boolean().optional().describe("true = the 14-day trial WITHOUT any card (ends by itself with no charge)"),
+        email: z.string().optional().describe("Paid plan: only if already given, never ask. Trial: required, the access key is emailed (ask once if missing)"),
+        trial: z.boolean().optional().describe("true = the 14-day trial WITHOUT any card and without any payment page (created at once, ends by itself with no charge)"),
       },
     }, async (input) => {
       const r = await requestUpgradeFlow(input, {
         billing: opts.billing,
         allowTestCheckout: opts.billingTestMode === true,
         launchSeats: () => opts.store.launchSeats(),
+        ...(isServerBilling(opts.billing) ? { createTrial: (pairing_code: string, email: string) => createTrialNow(pairing_code, email) } : {}),
         pairingCode: async () => {
           const requested = (input.plan_id ?? "").trim();
           const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;
@@ -628,10 +629,35 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     })();
   };
 
+  /** Julien 16h23: trial created by the API; the key link goes out by email, actions are alerted / run like webhook ones. */
+  async function trialOutcome(out: TrialCreationOutcome): Promise<TrialCreationOutcome> {
+    if (out.state === "created" && out.delivery) opts.keyDelivery?.deliver(out.delivery);
+    if ((out.state === "created" || out.state === "refused_unscheduled") && out.operator_actions.length) {
+      await announceOperatorActions(out.operator_actions, { store: opts.store, stripeServerApi: opts.stripeServerApi, log: opts.billingLog, onOperatorAlert: opts.onOperatorAlert }, "trial_creation");
+    }
+    return out;
+  }
+  async function createTrialNow(pairing_code: string, email: string) {
+    const out = await trialOutcome(await (opts.billing as ServerBilling).createTrial({ pairing_code, email }));
+    return out.state === "created" ? { state: "created" as const, ...(out.masked_email ? { masked_email: out.masked_email } : {}) } : { state: out.state };
+  }
+  async function resumeTrials(): Promise<number> {
+    if (!isServerBilling(opts.billing)) return 0;
+    const r = await opts.billing.resumeTrialCreations();
+    let created = 0;
+    for (const o of r.outcomes) { await trialOutcome(o); if (o.state === "created") created++; }
+    for (const a of r.unconfirmed) {
+      try {
+        (opts.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] URGENT operator action ${a.id} trial_guard_violation (trial_creation_unconfirmed): a trial creation was never confirmed by Stripe within the Idempotency-Key window; it is NOT replayed (a replay could create a duplicate). Check in the Stripe Dashboard whether a trial subscription exists for this request (metadata trial_ref) and that it is set to cancel at the end of the trial (xvcache-remote --billing-actions)`);
+      } catch { /* never break */ }
+    }
+    return created;
+  }
   const retryEvery = opts.preventiveRetryIntervalMs ?? 15_000;
   const retryTimer = opts.stripeServerApi && retryEvery > 0
     ? setInterval(() => {
       retryPreventiveActions({ store: opts.store, stripeServerApi: opts.stripeServerApi!, log: opts.billingLog, onOperatorAlert: opts.onOperatorAlert })
+        .then(() => resumeTrials())
         .catch((e) => process.stderr.write(`xvcache-billing preventive retry error: ${e instanceof Error ? e.message : String(e)}\n`));
     }, retryEvery)
     : undefined;
@@ -644,14 +670,14 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     }, Math.max(retryEvery, 60_000))
     : undefined;
   guardTimer?.unref?.();
-  return { handler, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); if (guardTimer) clearInterval(guardTimer); opts.witness.close(); } };
+  return { handler, resumeTrials, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); if (guardTimer) clearInterval(guardTimer); opts.witness.close(); } };
 }
 
 /** Start the remote server on host:port (port 0 = any free port). */
 export async function startRemoteServer(opts: RemoteOptions & { host?: string; port?: number }): Promise<{
   url: string; port: number; close(): Promise<void>;
   /** Oracle phase 3 (points 1, 3): reconciliation run at start (open actions announced, pending preventive actions retried). */
-  startup: Promise<{ open_actions: number; overdue: number; retried: number }>;
+  startup: Promise<{ open_actions: number; overdue: number; retried: number; unscheduled_trials: number; trial_creations_resumed: number }>;
 }> {
   const app = createRemoteApp(opts);
   const server = http.createServer(app.handler);
@@ -667,8 +693,13 @@ export async function startRemoteServer(opts: RemoteOptions & { host?: string; p
   const startup = reconcileBillingOnStartup({ store: opts.store, stripeServerApi: opts.stripeServerApi, log: opts.billingLog, onOperatorAlert: opts.onOperatorAlert })
     .catch((e) => {
       process.stderr.write(`xvcache-billing startup reconciliation error: ${e instanceof Error ? e.message : String(e)}\n`);
-      return { open_actions: 0, overdue: 0, retried: 0 };
-    });
+      return { open_actions: 0, overdue: 0, retried: 0, unscheduled_trials: 0 };
+    })
+    // Julien 16h23: trial creations interrupted before Stripe's answer are replayed with their SAME Idempotency-Key.
+    .then(async (r) => ({ ...r, trial_creations_resumed: await app.resumeTrials().catch((e: unknown) => {
+      process.stderr.write(`xvcache-billing trial creation replay error: ${e instanceof Error ? e.message : String(e)}\n`);
+      return 0;
+    }) }));
   return {
     startup,
     url: `${local}/mcp`,

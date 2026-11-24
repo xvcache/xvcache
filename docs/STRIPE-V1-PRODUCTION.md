@@ -25,14 +25,20 @@ Ne jamais faire pointer un endpoint de test vers la production.
 - Variable d'environnement : `XVCACHE_STRIPE_RESTRICTED_KEY` (champ masqué de l'hébergeur). Jamais dans le code, les notes, Obsidian ou une conversation. Une clé secrète complète (`sk_…`) est refusée : uniquement `rk_…`.
 - V1 : AUCUN exécuteur n'est branché (`StripeServerApi` est mocké dans les tests). Conséquence : lancement et essais restent fermés tant qu'une session serveur ne peut pas être créée.
 - Endpoints exacts (rien d'autre) :
-  - `POST /v1/checkout/sessions` — Checkout Sessions: Write — session serveur (lancement après réservation, Essentiel, essai, conversion)
+  - `POST /v1/checkout/sessions` — Checkout Sessions: Write — session serveur **payante seulement** (lancement après réservation, Essentiel, conversion). Depuis Julien 16h23, un essai ne passe plus par Checkout.
+  - `POST /v1/customers` — Customers: Write — créer le client Stripe d'un essai (e-mail, langue, métadonnées XVcache), avec une `Idempotency-Key`. Un abonnement ne peut pas exister sans client. Le serveur ne fait que créer : il ne lit, ne modifie ni ne supprime jamais un client (Stripe donne la lecture avec Write : acceptée, jamais utilisée).
+  - `POST /v1/subscriptions` — Subscriptions: Write — créer l'essai **avec `cancel_at_period_end=true` dans la même requête** (Julien 16h23, section 2 decies), avec une `Idempotency-Key`
   - `POST /v1/invoices/:id` — Invoices: Write — `auto_advance=false` sur la facture brouillon d'un essai
   - `POST /v1/invoices/:id/finalize` — Invoices: Write — finaliser SANS encaissement (`auto_advance=false`)
   - `POST /v1/invoices/:id/void` — Invoices: Write — annuler la facture
-  - `POST /v1/subscriptions/:id` — Subscriptions: Write — `cancel_at_period_end=true` sur **chaque essai juste après sa création** (Julien 16h08 : Stripe l'annule lui-même à J+14, sans facture), et de nouveau si une carte apparaît sur un essai
+  - `POST /v1/subscriptions/:id` — Subscriptions: Write — `cancel_at_period_end=true` sur un essai **ancien** (créé par Checkout avant 16h23 ; Julien 16h08), et de nouveau si une carte apparaît sur un essai
   - `DELETE /v1/subscriptions/:id` — Subscriptions: Write — fin d'essai sans prélèvement (remplacé par l'abonnement payé, ou essai hors serveur)
-- Permissions minimales (inchangées après la décision de 16h08 : la programmation de l'annulation utilise la même permission Subscriptions: Write) : Checkout Sessions Write, Invoices Write, Subscriptions Write ; tout le reste à None (Refunds, Payment Links, Customer portal, Customers, Prices, Webhook Endpoints). Aucun remboursement automatique.
-- À vérifier par un humain dans un compte bac à sable isolé avant usage : qu'une session avec `customer` et `line_items[0][price]` passe bien avec ces seules permissions (Stripe peut exiger une lecture Customers/Prices implicite).
+- Permissions minimales (révisées par Julien 16h23) : Checkout Sessions Write, **Customers Write**, Invoices Write, Subscriptions Write ; tout le reste à None (Refunds, Payment Links, Customer portal, Prices, Products, Subscription Schedules, Webhook Endpoints). Aucun remboursement automatique.
+  - Checkout Sessions Write : sessions payantes (lancement, Essentiel, conversion).
+  - Customers Write : seule permission ajoutée ; nécessaire parce qu'un essai créé par l'API doit avoir un client, et que Checkout ne le crée plus pour nous. Il n'existe pas de permission « création seule » chez Stripe.
+  - Subscriptions Write : créer l'essai déjà programmé pour s'annuler ; annulation des essais anciens ; DELETE (essai remplacé par l'abonnement payé, ou réponse de Stripe sans annulation programmée).
+  - Invoices Write : chaîne d'arrêt d'une facture brouillon (essais anciens, cas restants de 2 quinquies).
+- **Vérification obligatoire avant la production** : avec une vraie `rk_` limitée à ces quatre droits, dans un compte bac à sable isolé, refaire chaque appel (session payante avec `customer` et `line_items[0][price]`, client, abonnement d'essai avec `items[0][price]`, chaîne d'arrêt, DELETE). Stripe peut exiger une lecture implicite Prices/Products : n'ajouter alors que celle que l'erreur nomme, en Read.
 
 ### 2 bis. Permissions observées en recette (phase 3, Mochi, 24/11/2026 — bac à sable)
 
@@ -56,7 +62,8 @@ Permissions à cocher sur la clé restreinte :
 | Checkout Sessions | **Write** |
 | Invoices | **Write** |
 | Subscriptions | **Write** |
-| Tout le reste (Customers, Prices, Products, Payment Links, Refunds, Charges, PaymentIntents, Webhook Endpoints…) | **None** |
+| Customers | **Write** (ajout Julien 16h23 : création du client d'un essai par l'API ; pas observé en phase 3, qui créait les essais par Checkout) |
+| Tout le reste (Prices, Products, Payment Links, Refunds, Charges, PaymentIntents, Subscription Schedules, Webhook Endpoints…) | **None** |
 
 - **Customers et Prices : non nécessaires d'après les appels réels faits avec la sk_test du bac** (le code ne lit jamais un client ni un prix ; il ne fait que les référencer dans le POST de session). **Ce n'est PAS encore prouvé avec une vraie clé `rk_`** : la recette a tourné avec une sk_test, qui a tous les droits. Si Stripe exige une lecture de l'objet référencé, l'erreur nomme la permission manquante : n'ajouter alors que celle-là (en Read).
 - Protocole de vérification (Julien, clé restreinte du bac, serveur produit SANS dérogation, `XVCACHE_STRIPE_RESTRICTED_KEY=rk_test_…`) : 1) session de lancement ; 2) session de conversion d'essai (envoie `customer`) ; 3) session d'essai ; 4) chaîne d'arrêt sur une facture brouillon d'horloge (auto_advance, finalize, void) sans avancer l'horloge pendant ce temps ; 5) DELETE d'un abonnement d'essai. Tout doit répondre 200, sans erreur de permission.
@@ -137,7 +144,7 @@ Les fixtures ne contiennent **aucun** `checkout.session.completed` synthétique.
 - *Impossible à la création via Checkout* : dans l'API Stripe actuelle (2026-11-18), `subscription_data` d'une Checkout Session accepte `trial_period_days`, `trial_settings`, `metadata`, `billing_mode`, `proration_behavior`… mais **ni `cancel_at` ni `cancel_at_period_end`** (vérifié dans la spécification OpenAPI publique de Stripe). Même chose pour les Payment Links. Il faut donc un appel juste après la création.
 - *Pourquoi `cancel_at_period_end` plutôt que `cancel_at`* : pendant un essai, la période en cours se termine à `trial_end`. Avec `cancel_at_period_end=true`, Stripe annule l'abonnement à ce moment-là, sans facture et sans prorata (le prorata n'existe que si `cancel_at` raccourcit ou allonge une période). Un horodatage `cancel_at` différent de la fin d'essai, même d'une seconde, créerait un prorata ou laisserait passer une facture de renouvellement. Les aides `cancel_at=min_period_end` n'apportent rien de plus ici. Les abonnements du bac à sable sont en `billing_mode=flexible` : `cancel_at_period_end` y fonctionne de la même façon.
 - *Pourquoi pas un planning (Subscription Schedule)* : il faudrait aussi un appel après la création, plus une permission supplémentaire (Subscription Schedules: Write), pour le même résultat.
-- *Pourquoi pas créer l'essai directement par l'API avec `cancel_at_period_end` dès la création* : ce serait atomique, mais il faudrait créer le client Stripe (Customers: Write) et abandonner la page Checkout (collecte de l'e-mail, conditions). Option possible plus tard, non retenue en V1.
+- *Pourquoi pas créer l'essai directement par l'API avec `cancel_at_period_end` dès la création* : non retenu à 16h08 ; **retenu par Julien à 16h23** (section 2 decies), parce que l'intervalle de quelques secondes reste un défaut bloquant. Ce qui suit vaut désormais seulement pour les essais anciens, créés par Checkout.
 - *Factures* : `cancel_at_period_end` ne crée aucune facture ni ligne de prorata. Un essai XVcache n'a ni élément de facture en attente ni usage mesuré, donc rien n'est facturé à l'annulation. À la fin de l'essai, Stripe envoie `customer.subscription.deleted`, sans `invoice.created`.
 
 **Ce que fait le serveur**
@@ -162,9 +169,64 @@ Les fixtures ne contiennent **aucun** `checkout.session.completed` synthétique.
 - Avant tout paiement, `request_trial_conversion` renvoie `SUBSCRIBE_NOW_CONFIRMATION_REQUIRED` avec le texte mot pour mot (`conversion_notice_localized`) : « En vous abonnant maintenant, votre essai se termine et la facturation commence immédiatement. Vous pouvez aussi attendre la fin de vos 14 jours. » (en : "By subscribing now, your trial ends and billing starts immediately. You can also wait until the end of your 14 days." — à relire par Sophie), le prix (`price_text_localized` : « 19 € HT/mois » ou « 29 € HT/mois ») et le libellé « M’abonner maintenant ».
 - Une session de paiement n'est créée que si le client a confirmé explicitement « M’abonner maintenant » (`subscribe_now_confirmed=true`) **au prix affiché** (`price_shown_eur_excl_vat` égal au prix du moment). Sinon, ni session ni réservation. Si la dernière place part entre-temps, la réponse est `LAUNCH_SEATS_FULL`, puis il faut un accord pour 29 € et une nouvelle confirmation à 29 €.
 
+### 2 decies. Essai créé par l'API, annulation programmée dès la création (Julien 24/11 16h23)
+
+**Décision de Julien (16h23)** : « La coupure dans les premières secondes reste un défaut bloquant. L'annulation à J+14 doit être programmée dès la création de l'essai côté Stripe, ou par un mécanisme équivalent sans intervalle non protégé. Une alerte et un remboursement ultérieur ne garantissent pas l'absence de prélèvement. »
+
+**Mécanisme** : Checkout n'est plus utilisé pour un essai. Le serveur fait deux requêtes :
+1. `POST /v1/customers` : `email`, `preferred_locales[0]`, métadonnées `xvcache_origin=server`, `plan_id`, `trial_ref` (et `test_clock` en recette seulement). Un client seul n'a aucun moyen de paiement : il ne peut rien payer.
+2. `POST /v1/subscriptions` : `customer`, `items[0][price]` (table de prix), `items[0][quantity]=1`, `trial_period_days=14`, **`cancel_at_period_end=true`**, `trial_settings[end_behavior][missing_payment_method]=cancel`, `payment_behavior=error_if_incomplete`, `collection_method=charge_automatically`, métadonnées `xvcache_origin=server`, `plan_id`, `price_id`, `trial_ref`.
+
+Chaque requête porte une `Idempotency-Key` dérivée d'une clé `xvtrial_…` tirée au hasard et **écrite sur disque avant le premier appel** (`…-customer`, `…-subscription`).
+
+**Justification d'après la spécification OpenAPI publique de Stripe (version 2026-11-18)** :
+- `subscription_data` d'une Checkout Session et d'un Payment Link n'a **ni `cancel_at` ni `cancel_at_period_end`** : avec Checkout, l'annulation ne peut être posée qu'après coup (l'intervalle de 16h08).
+- `POST /v1/subscriptions` accepte `cancel_at_period_end` (« Defaults to false »), `cancel_at`, `trial_period_days`, `trial_end`, `trial_settings.end_behavior.missing_payment_method` (`cancel` / `create_invoice` / `pause`) et `payment_behavior` (`allow_incomplete` / `default_incomplete` / `error_if_incomplete` / `pending_if_incomplete`). L'abonnement naît donc avec son annulation : la requête de création est atomique côté Stripe. Si elle échoue, aucun abonnement n'existe. Il n'y a pas d'état intermédiaire « essai sans annulation programmée ».
+- `cancel_at_period_end` plutôt que `cancel_at` : la période d'essai se termine à `trial_end`, donc l'annulation tombe exactement à J+14, sans prorata ni facture (raisons de 2 octies).
+- `payment_behavior=error_if_incomplete` : si Stripe devait encaisser quelque chose à la création (ce qui n'arrive pas pour un essai), la requête échoue au lieu de laisser un abonnement incomplet.
+- `trial_settings.end_behavior.missing_payment_method=cancel` : sans carte, l'essai s'arrête aussi de lui-même.
+- Subscription Schedule : rejeté (deux appels et une permission de plus pour le même résultat).
+
+**Contrôles du serveur**
+- La réponse de Stripe est vérifiée. Si `cancel_at_period_end` n'est pas `true` ou si le statut n'est pas `trialing`, aucune clé n'est donnée, une action URGENTE `cancel_trial_subscription` (`trial_cancel_not_scheduled`) est mise en file et exécutée tout de suite (DELETE), et une alerte part.
+- Sinon, l'essai est noté « annulation programmée et confirmée » dès la création. La clé part **par e-mail** (lien à usage unique), sans page de paiement, et la réponse dit `trial_started_localized`.
+- Sans e-mail valide : `EMAIL_REQUIRED`, et rien n'est créé.
+- **Reprise durable** : l'intention (`trial_creations`, état `pending`) est écrite avant l'appel. Si le serveur tombe ou si la réponse se perd, la réponse au client est `TRIAL_PENDING`. La même intention est rejouée au démarrage et par la minuterie, **avec la même Idempotency-Key** : Stripe renvoie le même client et le même abonnement, sans doublon. Stripe garde une clé d'idempotence au moins 24 h ; le serveur ne rejoue donc que pendant 23 h (`TRIAL_CREATION_REPLAY_MAX_MS`). Au-delà, l'intention passe `unconfirmed` avec une action humaine URGENTE `trial_guard_violation` / `trial_creation_unconfirmed` : chercher dans le Dashboard un abonnement avec `metadata[trial_ref]`. Un tel abonnement, s'il existe, porte déjà l'annulation programmée.
+- Erreur définitive de Stripe (400, 402…) : `BILLING_UNAVAILABLE`, rien de créé ni de prélevé, le pairing est refusé. Un client sans abonnement peut rester (aucun moyen de paiement, rien à prélever).
+- Les gardes de 16h08 restent en place : « Ne pas annuler » dans le Dashboard → alerte et action URGENTE ; essais anciens créés par Checkout → `stop_trial_charges` et garde à 1 h.
+
+**Ce qui reste (honnête)**
+- L'intervalle non protégé des premières secondes n'existe plus pour un essai créé par le serveur. Il reste les risques suivants :
+  - un rejeu après plus de 24 h pourrait créer un doublon ; il n'est donc pas fait automatiquement (humain) ;
+  - rien n'a été vérifié contre le vrai Stripe : c'est l'objet du protocole 2 nonies ;
+  - aucun exécuteur HTTP n'est branché en V1 : sans lui, `request_upgrade(trial)` répond « indisponible » et rien n'est créé ;
+  - les permissions minimales doivent être vérifiées avec une vraie `rk_` avant la production.
+
 ### 2 nonies. Protocole de recette pour Mochi (bac à sable dédié + horloge de test Stripe)
 
-Préalables : un compte bac à sable **dédié**, une `rk_test_` avec exactement Checkout Sessions / Invoices / Subscriptions : Write (rien d'autre), le serveur local de la branche `feat/v1-places-essai` avec l'exécuteur branché sur cette clé, et l'endpoint webhook abonné aux événements de la section 1 (Stripe CLI `stripe listen` ou tunnel). Aucune clé dans les notes ni dans le chat.
+**Révisé pour Julien 16h23** : avec la `sk_test` existante du bac à sable, **dans une préproduction isolée uniquement** (serveur local de la branche, jamais `mcp.xvcache.com` ni le VPS). La vérification des permissions minimales avec une `rk_` reste **obligatoire avant la production** (section 2). Les cas R1 à R4 ci-dessous valent pour les essais anciens ; les cas C1 et C2 couvrent les essais créés par l'API.
+
+Préalables communs : horloge de test créée (Billing → Test clocks), serveur démarré avec l'option `testClock` (le client d'essai est rattaché à l'horloge par `test_clock`), endpoint webhook relayé (`stripe listen`). Aucune clé dans les notes ni dans le chat.
+
+Cas C1 — **coupure juste après la création de l'essai** :
+1. `request_upgrade(trial=true, email=…)`. Couper le serveur (kill -9) **dès que** le journal montre l'envoi de `POST /v1/subscriptions`, avant ou juste après la réponse.
+2. Dans le Dashboard : l'abonnement (s'il existe) montre déjà « Annulation prévue le <fin d'essai> » ; il n'y a qu'un seul abonnement par `metadata[trial_ref]`.
+3. Ajouter une carte de test (4242…) sur le client et comme moyen de paiement par défaut de l'abonnement.
+4. Serveur toujours coupé : avancer l'horloge à fin d'essai + 2 jours.
+5. Relever : abonnement `canceled` (motif fin de période), aucune facture après la facture initiale à 0 €, aucun paiement.
+6. Redémarrer le serveur : `trial_creations_resumed` rejoue avec la même Idempotency-Key, **aucun doublon** (toujours un seul abonnement pour ce `trial_ref`), la clé part par e-mail.
+
+Cas C2 — **coupure après la confirmation de l'annulation programmée** :
+1. `request_upgrade(trial=true, email=…)` jusqu'à la réponse `ok` (`trial_started_localized`), puis vérifier dans `--billing-actions` qu'aucune action n'est ouverte.
+2. Ajouter une carte de test sur le client et l'abonnement, couper le serveur et le relais webhook.
+3. Avancer l'horloge à fin d'essai + 2 jours ; relever comme en C1.
+4. Redémarrer, relivrer les événements : `customer.subscription.deleted`, accès d'essai terminé, aucune action `refund_and_cancel`.
+
+**Critères C1/C2** : carte enregistrée, échéance dépassée, **aucun prélèvement**, aucune facture payée, aucun abonnement payant, aucun doublon. Relever `cus_…`, `sub_…`, `in_…`, `evt_…`, sans aucune clé.
+
+Cas anciens (essais créés par Checkout avant 16h23) :
+
+Préalables : un compte bac à sable **dédié**, une `rk_test_` avec exactement Checkout Sessions / Customers / Invoices / Subscriptions : Write (rien d'autre), le serveur local de la branche `feat/v1-places-essai` avec l'exécuteur branché sur cette clé, et l'endpoint webhook abonné aux événements de la section 1 (Stripe CLI `stripe listen` ou tunnel). Aucune clé dans les notes ni dans le chat.
 
 Cas R1 — carte ajoutée pendant l'essai, serveur coupé, échéance dépassée :
 1. Créer une horloge de test (Billing → Test clocks), puis un essai par le parcours serveur (`request_upgrade` avec `trial=true`). L'essai doit être créé sur un client rattaché à l'horloge : si la page Checkout ne peut pas être pilotée sur l'horloge, créer l'abonnement d'essai par l'API avec les mêmes paramètres et métadonnées, et l'**étiqueter « synthétique »** dans le compte rendu.
@@ -191,7 +253,7 @@ Cas R4 — conversion (Julien 16h09) : pendant un essai, `request_trial_conversi
 ## 4. Sessions créées par le serveur
 - Mode `subscription`, `payment_method_types[0]=card` (carte seule), `expires_at` = +30 min (minimum Stripe 30 min, maximum 24 h).
 - Lancement : réservation atomique avant l'appel (abonnements lancement actifs + réservations ouvertes ≤ 50). Libérée seulement par `checkout.session.expired` / `async_payment_failed`, ou si Stripe n'a pas pu créer la session.
-- Essai : `payment_method_collection=if_required`, `subscription_data[trial_period_days]=14`, `subscription_data[trial_settings][end_behavior][missing_payment_method]=cancel` ; puis, juste après la création, `cancel_at_period_end=true` sur l'abonnement d'essai (Julien 16h08, section 2 octies).
+- Essai (Julien 16h23) : **plus de session Checkout**. Client puis abonnement créés par l'API, l'abonnement naît avec `cancel_at_period_end=true` (section 2 decies) ; la clé part par e-mail. Les anciennes sessions d'essai (`payment_method_collection=if_required`, `subscription_data[trial_period_days]=14`…) restent reconnues par le webhook, avec l'annulation posée après coup (2 octies).
 - Essai de lancement (Julien 24/11 15h54) : autorisé même quand les 50 places sont prises ; il ne réserve aucune place. Dès l'inscription, la réponse porte `launch_price_notice_localized` (fr/en) : le tarif de lancement n'est pas garanti pendant l'essai. À la souscription payante : 19 € HT/mois si une place est libre, sinon 29 € HT/mois avec accord explicite ; sans accord, aucun prélèvement.
 - Tout checkout qui n'a pas été créé par le serveur (Payment Link historique, référence inconnue) : aucune clé ; argent encaissé → action humaine `refund_and_cancel` ; essai → `cancel_trial_subscription`.
 

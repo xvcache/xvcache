@@ -18,11 +18,11 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HostedWitness } from "./witness.js";
-import { SubscriptionStore, type PendingKeyDelivery, type OperatorAction } from "./subscriptions.js";
+import { SubscriptionStore, checkoutRef, type PendingKeyDelivery, type OperatorAction } from "./subscriptions.js";
 import { startRemoteServer } from "./remote.js";
 import { signStripePayload, STRIPE_WEBHOOK_PATH, guardStripeServerApi, guardStripeBillingActions, XvcacheMarkError, type StripeBillingActions } from "./stripe-webhook.js";
 import { serverCheckoutBilling } from "./server-checkout.js";
-import { StripeApiError, runStripeSteps, RESTRICTED_KEY_PERMISSIONS, type StripeServerApi, type ServerCheckoutParams, type ServerCheckoutSession, type StripeRequest } from "./stripe-server-api.js";
+import { StripeApiError, runStripeSteps, RESTRICTED_KEY_PERMISSIONS, type StripeServerApi, type ServerCheckoutParams, type ServerCheckoutSession, type StripeRequest, type TrialSubscriptionParams, type TrialSubscriptionResult } from "./stripe-server-api.js";
 import { runOperatorCommand } from "./operator-keys.js";
 import { keyEmailStartupDiagnostic } from "./key-delivery.js";
 import type { PriceTable } from "./stripe-price-table.js";
@@ -84,6 +84,10 @@ function mockApi() {
       }
       m.maybeFail();
       for (let i = fromStep; i < 4; i++) await onStepDone?.(i + 1);
+    },
+    async createTrialSubscription(p: TrialSubscriptionParams): Promise<TrialSubscriptionResult> {
+      m.calls.push({ op: "createTrialSubscription", args: [p] });
+      return { customer: `cus_mock_${p.idempotency_key.slice(-6)}`, subscription: (m as { nextSub?: string }).nextSub || `sub_mock_${p.idempotency_key.slice(-6)}`, status: "trialing", cancel_at_period_end: true, trial_end: Math.floor(Date.now() / 1000) + 14 * 86400 };
     },
     async stopTrialCharges(subscription: string) { m.calls.push({ op: "stopTrialCharges", args: [subscription] }); m.maybeFail(); },
     async cancelTrialSubscription(subscription: string) { m.calls.push({ op: "cancelTrialSubscription", args: [subscription] }); m.maybeFail(); },
@@ -150,11 +154,20 @@ async function paidLaunch(x: X, sub: string) {
   assert.equal((await post(x.hook, completed(x, i, sub))).json.ok, true);
   return { pairing: r.pairing_code as string, ref: x.m.sessions[i].p.client_reference_id };
 }
+/**
+ * A trial created through a Checkout Session BEFORE Julien 16h23 (data of an older version: since then trials are created by
+ * the API with their cancellation scheduled at once). Server session registered as the old code did; completion SYNTHETIC.
+ */
 async function trial(x: X, sub: string, plan_id = "essentiel") {
-  const r = await upgrade(x.srv.url, plan_id, { trial: true });
-  assert.equal(r.ok, true, JSON.stringify(r));
-  const i = x.m.sessions.length - 1;
-  assert.equal((await post(x.hook, completed(x, i, sub))).json.ok, true);
+  const pc = await x.store.createPairingIfAvailable({ plan_id, lang: "fr", consent: { quote: "Oui, je souscris", at: new Date().toISOString() }, trial: true });
+  assert.ok("pairing_code" in pc, JSON.stringify(pc));
+  const price_id = plan_id === "launch" ? PRICE_LAUNCH : PRICE_ESS;
+  const s = { id: `cs_test_legacy_${++seq}_${Date.now()}`, url: "https://checkout.stripe.com/c/pay/cs_test_legacy", expires_at: Math.floor(Date.now() / 1000) + 1800 };
+  const p = { plan_id, price_id, client_reference_id: checkoutRef(pc.pairing_code), expires_at: s.expires_at, trial: true,
+    metadata: { plan_id, price_id, xvcache_origin: "server" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c" } as ServerCheckoutParams;
+  await x.store.registerServerSession({ session_id: s.id, expires_at: new Date(s.expires_at * 1000).toISOString(), plan_id, trial: true, purpose: "trial", pairing_code: pc.pairing_code });
+  x.m.sessions.push({ p, s });
+  assert.equal((await post(x.hook, completed(x, x.m.sessions.length - 1, sub))).json.ok, true);
   return { key: await reveal(x.store, x.deliveries[x.deliveries.length - 1]) };
 }
 const draftInvoice = (sub: string, inv: string) => real("p3_tc4_invoice_created_draft", (e) => { const o = e.data.object; o.id = inv; o.parent.subscription_details.subscription = sub; });
@@ -420,8 +433,8 @@ test("O4 : /checkout/done affiche l'état RÉEL connu du serveur (webhooks reçu
     assert.ok(has(html, "paid"), html);
     assert.doesNotMatch(html, /http-equiv="refresh"/);
     // Trial
-    await upgrade(x.srv.url, "essentiel", { trial: true });
-    await post(x.hook, completed(x, 1, "sub_o4_trial"));
+    // A trial Checkout Session of an older version (before Julien 16h23): its return page still says « essai ».
+    await trial(x, "sub_o4_trial");
     assert.ok(has(await page(x.m.sessions[1].s.id), "trial"));
     // Failed: session expired before payment.
     await upgrade(x.srv.url, "essentiel");
@@ -447,29 +460,28 @@ test("O5 (Julien 15h54) : l'essai de 14 jours est autorisé même quand les 50 p
   const x = await setup("o5", { launchSeatsMax: 1 });
   try {
     // Not full yet: the notice is already given at sign-up, and the trial holds no seat.
-    const t0 = await upgrade(x.srv.url, "launch", { trial: true });
+    const t0 = await upgrade(x.srv.url, "launch", { trial: true, email: "essai@example.invalid" });
     assert.equal(t0.ok, true, JSON.stringify(t0));
     assert.equal(t0.launch_price_notice_localized, LAUNCH_TRIAL_NOTICE_TEXTS.fr);
     assert.equal(t0.launch_price_guaranteed, false);
     assert.equal((await x.store.launchSeats()).held, 0);
-    assert.equal(x.m.sessions[0].p.metadata.reservation_id, undefined, "no reservation for a trial");
+    assert.equal(x.m.sessions.length, 0, "Julien 16h23: no Checkout for a trial (created by the API, no reservation)");
     await paidLaunch(x, "sub_o5_last"); // the only seat is now taken
     const before = x.m.sessions.length;
-    const t = await upgrade(x.srv.url, "launch", { trial: true });
+    const t = await upgrade(x.srv.url, "launch", { trial: true, email: "essai@example.invalid" });
     assert.equal(t.ok, true, `LAUNCH_SEATS_FULL no longer blocks a trial: ${JSON.stringify(t)}`);
     assert.notEqual(t.code, "LAUNCH_SEATS_FULL");
     assert.equal(t.trial, true);
     assert.equal(t.launch_seats_full_now, true);
     assert.equal(t.launch_price_notice_localized, LAUNCH_TRIAL_NOTICE_TEXTS.fr);
     assert.match(String(t.next_action), /not guaranteed/i);
-    assert.equal(x.m.sessions.length, before + 1);
-    const sess = x.m.sessions[x.m.sessions.length - 1].p;
-    assert.deepEqual([sess.plan_id, sess.trial, sess.metadata.reservation_id], ["launch", true, undefined]);
-    const tEn = await upgrade(x.srv.url, "launch", { trial: true, lang: "en" });
-    assert.equal(tEn.launch_price_notice_localized, LAUNCH_TRIAL_NOTICE_TEXTS.en);
-    // Trial completed: key in trial, still ONE seat held.
-    await post(x.hook, completed(x, x.m.sessions.length - 2, "sub_o5_trial"));
+    assert.equal(x.m.sessions.length, before, "no Checkout Session for a trial");
+    const created = x.m.calls.filter((c) => c.op === "createTrialSubscription").map((c) => c.args[0] as TrialSubscriptionParams);
+    assert.deepEqual(created.map((p) => p.plan_id), ["launch", "launch"]);
     const key = await reveal(x.store, x.deliveries[x.deliveries.length - 1]);
+    const tEn = await upgrade(x.srv.url, "launch", { trial: true, lang: "en", email: "essai@example.invalid" });
+    assert.equal(tEn.launch_price_notice_localized, LAUNCH_TRIAL_NOTICE_TEXTS.en);
+    // Trial started: key in trial, still ONE seat held.
     assert.equal((await x.store.authenticate(key))!.status, "trialing");
     assert.equal((await x.store.launchSeats()).held, 1);
     // Conversion while full: 19 € impossible; 29 € only with explicit consent; nothing created without it.
@@ -483,7 +495,7 @@ test("O5 (Julien 15h54) : l'essai de 14 jours est autorisé même quand les 50 p
     assert.equal(ok.ok, true, JSON.stringify(ok));
     assert.equal(x.m.sessions[x.m.sessions.length - 1].p.plan_id, "essentiel");
     // Essentiel trial: no launch notice.
-    const ess = await upgrade(x.srv.url, "essentiel", { trial: true });
+    const ess = await upgrade(x.srv.url, "essentiel", { trial: true, email: "essai@example.invalid" });
     assert.equal(ess.ok, true);
     assert.equal(ess.launch_price_notice_localized, undefined);
   } finally { await x.srv.close(); }

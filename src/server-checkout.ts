@@ -6,19 +6,29 @@
  * - Essentiel (€29) has its own price; trials (14 days, no card, cancelled at the end) are self-service and rate limited;
  * - price id, amount, currency and interval come from the price table (configuration), never from the code.
  */
-import { checkoutRef, checkoutRefFromCodeHash, hashSecret, type SubscriptionStore } from "./subscriptions.js";
+import { checkoutRef, checkoutRefFromCodeHash, hashSecret, type SubscriptionStore, type PendingKeyDelivery, type OperatorAction, type TrialCreationRecord } from "./subscriptions.js";
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import type { PriceTable, PriceTableEntry } from "./stripe-price-table.js";
 import { EXPECTED_CURRENCY, PRICE_INTERVAL_DEFAULT, V1_PLAN_PRICES } from "./v1-rules.js";
-import { checkoutExpiresAt, type StripeServerApi } from "./stripe-server-api.js";
+import { checkoutExpiresAt, isTransientStripeError, type StripeServerApi } from "./stripe-server-api.js";
 
 export type ConversionCheckoutRequest = {
   key_hash: string; plan_id: string; trial_subscription: string; lang: string;
   reservation_id?: string; customer?: string; consent_essentiel?: boolean;
 };
+/** Julien 16h23: result of a trial creation through the API (never a payment page). */
+export type TrialCreationOutcome =
+  | { state: "created"; delivery?: PendingKeyDelivery; masked_email?: string; operator_actions: OperatorAction[] }
+  | { state: "pending" }
+  | { state: "failed" }
+  | { state: "refused_unscheduled"; operator_actions: OperatorAction[] };
 export interface ServerBilling extends Billing {
   readonly serverSessions: true;
   createConversionCheckout(req: ConversionCheckoutRequest): Promise<CheckoutResult>;
+  /** Julien 16h23: the trial is created by the API, born with its cancellation at J+14 (no Checkout, no unprotected interval). */
+  createTrial(req: { pairing_code: string; email: string }): Promise<TrialCreationOutcome>;
+  /** Startup / timer: replays pending creations with their SAME Idempotency-Key; older than the window → human. */
+  resumeTrialCreations(): Promise<{ outcomes: TrialCreationOutcome[]; unconfirmed: OperatorAction[] }>;
 }
 
 /** The table entry of a plan, with the V1 terms checked (EUR, V1 amount, monthly). */
@@ -32,15 +42,53 @@ export function planPrice(table: PriceTable, plan_id: string): PriceTableEntry &
   return e as PriceTableEntry & { price_id: string };
 }
 
-export function serverCheckoutBilling(o: { api: StripeServerApi; store: SubscriptionStore; priceTable: PriceTable; publicBaseUrl: string; now?: () => Date }): ServerBilling {
+export function serverCheckoutBilling(o: { api: StripeServerApi; store: SubscriptionStore; priceTable: PriceTable; publicBaseUrl: string; now?: () => Date;
+  /** Sandbox recette only (Julien 16h23 protocol): customers of new trials are created on this Stripe test clock. */
+  testClock?: string }): ServerBilling {
   const now = o.now ?? (() => new Date());
   const base = o.publicBaseUrl.replace(/\/+$/, "");
   // Oracle phase 3 (point 4): Stripe substitutes {CHECKOUT_SESSION_ID}; /checkout/done shows that session's known state.
   const urls = { success_url: `${base}/checkout/done?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${base}/checkout/cancel` };
   const iso = (sec: number) => new Date(sec * 1000).toISOString();
+  /** One attempt (first call or replay): the SAME Idempotency-Key, so Stripe never creates a second customer / subscription. */
+  const attempt = async (c: TrialCreationRecord & { email?: string }): Promise<TrialCreationOutcome> => {
+    try {
+      const res = await o.api.createTrialSubscription({ plan_id: c.plan_id, price_id: c.price_id, email: c.email ?? "", idempotency_key: c.idempotency_key,
+        trial_ref: c.trial_ref, lang: c.lang, ...(o.testClock ? { test_clock: o.testClock } : {}) });
+      const done = await o.store.completeTrialCreation(c.id, res);
+      if (!done.ok) return { state: "refused_unscheduled", operator_actions: done.operator_actions };
+      return { state: "created", ...(done.delivery ? { delivery: done.delivery } : {}), ...(done.masked_email ? { masked_email: done.masked_email } : {}), operator_actions: done.operator_actions };
+    } catch (e) {
+      const transient = isTransientStripeError(e);
+      await o.store.failTrialCreation(c.id, { transient, error: e instanceof Error ? e.message : String(e) });
+      return transient ? { state: "pending" } : { state: "failed" };
+    }
+  };
+  const inFlight = new Set<string>();
   return {
     live: true,
     serverSessions: true,
+    async createTrial(req: { pairing_code: string; email: string }): Promise<TrialCreationOutcome> {
+      const info = await o.store.pairingReservation(req.pairing_code);
+      if (!info || !info.trial) throw new Error("unknown trial pairing");
+      const price = planPrice(o.priceTable, info.plan_id);
+      const c = await o.store.beginTrialCreation({ pairing_code: req.pairing_code, email: req.email, price_id: price.price_id });
+      if ("code" in c) throw new Error("unknown trial pairing");
+      if (c.state !== "pending") return c.state === "created" ? { state: "created", operator_actions: [] } : { state: "failed" };
+      if (inFlight.has(c.id)) return { state: "pending" };
+      inFlight.add(c.id);
+      try { return await attempt(c); } finally { inFlight.delete(c.id); }
+    },
+    async resumeTrialCreations() {
+      const r = await o.store.trialCreationsToResume();
+      const outcomes: TrialCreationOutcome[] = [];
+      for (const c of r.pending) {
+        if (inFlight.has(c.id)) continue;
+        inFlight.add(c.id);
+        try { outcomes.push(await attempt(c)); } finally { inFlight.delete(c.id); }
+      }
+      return { outcomes, unconfirmed: r.unconfirmed };
+    },
     async createCheckout(req: CheckoutRequest): Promise<CheckoutResult> {
       if (!req.pairing_code) throw new Error("no pairing code");
       const info = await o.store.pairingReservation(req.pairing_code);

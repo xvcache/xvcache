@@ -22,7 +22,7 @@ import { SubscriptionStore, checkoutRef, type PendingKeyDelivery } from "./subsc
 import { startRemoteServer } from "./remote.js";
 import { signStripePayload, STRIPE_WEBHOOK_PATH, retryPreventiveActions } from "./stripe-webhook.js";
 import { serverCheckoutBilling } from "./server-checkout.js";
-import { StripeApiError, runStripeSteps, stopTrialInvoiceRequests, type StripeServerApi, type ServerCheckoutParams, type ServerCheckoutSession, type StripeRequest } from "./stripe-server-api.js";
+import { StripeApiError, runStripeSteps, stopTrialInvoiceRequests, type StripeServerApi, type ServerCheckoutParams, type ServerCheckoutSession, type StripeRequest, type TrialSubscriptionParams, type TrialSubscriptionResult } from "./stripe-server-api.js";
 import { runOperatorCommand } from "./operator-keys.js";
 import type { PriceTable } from "./stripe-price-table.js";
 import { PREVENTIVE_RETRY, preventiveRetryDelayMs, CONSENT_REQUIRED_TEXTS, CHECKOUT_RETURN_PAGES } from "./v1-rules.js";
@@ -76,6 +76,10 @@ function mockApi() {
       if (f) throw new StripeApiError(f.message ?? `HTTP ${f.status}`, f.status, f.step ?? 0);
     },
     async stopTrialInvoice(invoice: string, subscription: string, fromStep = 0) { m.calls.push({ op: "stopTrialInvoice", args: [invoice, subscription, fromStep] }); m.maybeFail(); },
+    async createTrialSubscription(p: TrialSubscriptionParams): Promise<TrialSubscriptionResult> {
+      m.calls.push({ op: "createTrialSubscription", args: [p] });
+      return { customer: `cus_mock_${p.idempotency_key.slice(-6)}`, subscription: (m as { nextSub?: string }).nextSub || `sub_mock_${p.idempotency_key.slice(-6)}`, status: "trialing", cancel_at_period_end: true, trial_end: Math.floor(Date.now() / 1000) + 14 * 86400 };
+    },
     async stopTrialCharges(subscription: string) { m.calls.push({ op: "stopTrialCharges", args: [subscription] }); m.maybeFail(); },
     async cancelTrialSubscription(subscription: string) { m.calls.push({ op: "cancelTrialSubscription", args: [subscription] }); m.maybeFail(); },
   };
@@ -142,11 +146,20 @@ async function paidLaunch(x: X, sub: string) {
   assert.equal((await post(x.hook, completed(x, i, sub))).json.ok, true);
   return { pairing: r.pairing_code as string, ref: x.m.sessions[i].p.client_reference_id };
 }
+/**
+ * A trial created through a Checkout Session BEFORE Julien 16h23 (data of an older version: since then trials are created by
+ * the API with their cancellation scheduled at once). Server session registered as the old code did; completion SYNTHETIC.
+ */
 async function trial(x: X, sub: string, plan_id = "essentiel") {
-  const r = await upgrade(x.srv.url, plan_id, { trial: true });
-  assert.equal(r.ok, true, JSON.stringify(r));
-  const i = x.m.sessions.length - 1;
-  assert.equal((await post(x.hook, completed(x, i, sub))).json.ok, true);
+  const pc = await x.store.createPairingIfAvailable({ plan_id, lang: "fr", consent: { quote: "Oui, je souscris", at: new Date().toISOString() }, trial: true });
+  assert.ok("pairing_code" in pc, JSON.stringify(pc));
+  const price_id = plan_id === "launch" ? PRICE_LAUNCH : PRICE_ESS;
+  const s = { id: `cs_test_legacy_${++seq}_${Date.now()}`, url: "https://checkout.stripe.com/c/pay/cs_test_legacy", expires_at: Math.floor(Date.now() / 1000) + 1800 };
+  const p = { plan_id, price_id, client_reference_id: checkoutRef(pc.pairing_code), expires_at: s.expires_at, trial: true,
+    metadata: { plan_id, price_id, xvcache_origin: "server" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c" } as ServerCheckoutParams;
+  await x.store.registerServerSession({ session_id: s.id, expires_at: new Date(s.expires_at * 1000).toISOString(), plan_id, trial: true, purpose: "trial", pairing_code: pc.pairing_code });
+  x.m.sessions.push({ p, s });
+  assert.equal((await post(x.hook, completed(x, x.m.sessions.length - 1, sub))).json.ok, true);
   return { key: await reveal(x.store, x.deliveries[x.deliveries.length - 1]) };
 }
 /** Real TC4 draft invoice (invoice.created at trial_end), re-addressed to a trial of this store. */
@@ -446,16 +459,16 @@ test("5 — RÉVISÉ par Julien 24/11 15h54 : request_upgrade(launch, trial=true
   try {
     await paidLaunch(x, "sub_p3_q5");
     const before = x.m.sessions.length;
-    const r = await upgrade(x.srv.url, "launch", { trial: true });
+    const r = await upgrade(x.srv.url, "launch", { trial: true, email: "essai@example.invalid" });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.notEqual(r.code, "LAUNCH_SEATS_FULL");
     assert.equal(r.launch_seats_full_now, true);
     assert.match(String(r.launch_price_notice_localized), /n'est pas garanti/);
-    assert.equal(x.m.sessions.length, before + 1);
+    assert.equal(x.m.sessions.length, before, "Julien 16h23: a trial is created by the API, no Checkout Session");
     assert.equal((await x.store.launchSeats()).held, 1, "the trial holds no seat");
-    const e = await upgrade(x.srv.url, "essentiel", { trial: true });
+    const e = await upgrade(x.srv.url, "essentiel", { trial: true, email: "essai@example.invalid" });
     assert.equal(e.ok, true);
-    assert.equal(x.m.sessions[x.m.sessions.length - 1].p.trial, true);
+    assert.equal(x.m.calls.filter((c) => c.op === "createTrialSubscription").length, 2);
   } finally { await x.srv.close(); }
 });
 

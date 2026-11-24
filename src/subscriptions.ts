@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -189,6 +189,13 @@ type PairingRecord = {
   api_key_once?: string;
 };
 
+/** Julien 16h23: one trial created by the API. The email stays here only until the key record exists. */
+export type TrialCreationRecord = {
+  id: string; pairing_hash: string; idempotency_key: string; trial_ref: string; plan_id: string; price_id: string; lang: string; email?: string;
+  state: "pending" | "created" | "failed" | "refused_unscheduled" | "unconfirmed";
+  created_at: string; attempts: number; last_error?: string; customer?: string; subscription?: string; done_at?: string;
+};
+
 type StripeSubState = { status: SubscriptionStatus; at: number; customer?: string; /** price ids of the subscription items (from customer.subscription.*) */ price_ids?: string[];
   /** BH3: trial_settings.end_behavior.missing_payment_method of the Stripe subscription ("cancel" required for V1 trials). */
   trial_missing_pm?: string; has_pm?: boolean;
@@ -230,6 +237,8 @@ export type OperatorAction = {
     | "trial_invoice_without_conversion" | "trial_replaced_by_paid_subscription" | "past_due"
     /** Julien 16h08: a trial without Stripe's own cancellation at its end (cancel_at_period_end) — scheduled by the server, else human. */
     | "trial_cancel_not_scheduled"
+    /** Julien 16h23: a trial creation was never confirmed by Stripe within the Idempotency-Key window: a human checks Stripe. */
+    | "trial_creation_unconfirmed"
     /** Recette phase 3 (9d): money collected on a checkout / subscription the price check rejected. */
     | "payment_rejected";
   priority: "urgent" | "high" | "normal";
@@ -304,6 +313,8 @@ type StoreFile = {
   launch_reservations?: Record<string, LaunchReservation>;
   /** Arbitrages (a)(b)(d), point 3: Checkout Sessions created by this server — the only checkouts that may mint a key. */
   server_sessions?: Record<string, ServerSessionRecord>;
+  /** Julien 16h23: trial creations through the API (intent + Idempotency-Key persisted BEFORE the Stripe call). */
+  trial_creations?: Record<string, TrialCreationRecord>;
 };
 
 export type LaunchReservation = {
@@ -565,6 +576,122 @@ export class SubscriptionStore {
   xvcacheMarked(id: string | undefined): Promise<boolean> {
     if (!id) return Promise.resolve(false);
     return this.tx((data) => !!data.xvcache_marks?.[id], false);
+  }
+
+  /** Julien 16h23: all trial creations (copies, without the email). */
+  trialCreations(): Promise<TrialCreationRecord[]> {
+    return this.tx((data) => Object.values(data.trial_creations ?? {}).map((c) => { const { email: _e, ...rest } = c; return { ...rest }; }), false);
+  }
+
+  /**
+   * Julien 16h23 — step 0: the intent (with its Idempotency-Key) is written BEFORE any Stripe call. Calling it again for the
+   * same pairing returns the same intent (same key: Stripe answers the same objects, never a duplicate).
+   */
+  beginTrialCreation(o: { pairing_code: string; email: string; price_id: string }): Promise<TrialCreationRecord | ToolError> {
+    return this.tx((data) => {
+      const code_hash = hashSecret(o.pairing_code.trim());
+      const p = data.pairings.find((x) => x.code_hash === code_hash);
+      if (!p || !p.trial) return toolError("PAIRING_EXPIRED", "Unknown trial request.", false, "Call request_upgrade again with trial=true.");
+      const existing = Object.values(data.trial_creations ?? {}).find((c) => c.pairing_hash === code_hash);
+      if (existing) return { ...existing };
+      const c: TrialCreationRecord = {
+        id: "tc_" + randomBytes(8).toString("hex"), pairing_hash: code_hash, idempotency_key: "xvtrial_" + randomBytes(16).toString("hex"),
+        trial_ref: checkoutRefFromCodeHash(code_hash), plan_id: p.plan_id, price_id: o.price_id, lang: p.lang, email: o.email.trim(),
+        state: "pending", created_at: this.now().toISOString(), attempts: 0,
+      };
+      (data.trial_creations ??= {})[c.id] = c;
+      return { ...c };
+    });
+  }
+
+  /** A failed attempt: transient (network, 429, 5xx, response lost) stays pending for a replay with the same key; else failed. */
+  failTrialCreation(id: string, o: { transient: boolean; error: string }): Promise<TrialCreationRecord | undefined> {
+    return this.tx((data) => {
+      const c = data.trial_creations?.[id];
+      if (!c || c.state !== "pending") return c ? { ...c } : undefined;
+      c.attempts++; c.last_error = o.error.slice(0, 200);
+      if (!o.transient) {
+        c.state = "failed"; c.done_at = this.now().toISOString(); delete c.email;
+        const p = data.pairings.find((x) => x.code_hash === c.pairing_hash);
+        if (p && p.state === "pending") p.state = "refused";
+      }
+      return { ...c };
+    });
+  }
+
+  private pushAction(data: StoreFile, a: Omit<OperatorAction, "id" | "at" | "owner" | "status" | "due_before" | "event_id"> & { due_before?: string; event_id: string }): OperatorAction {
+    const now = this.now().getTime();
+    const full: OperatorAction = {
+      id: "act_" + randomBytes(8).toString("hex"), at: new Date(now).toISOString(), owner: this.o.operatorOwner ?? OPERATOR_QUEUE_OWNER_DEFAULT, status: "pending",
+      due_before: a.due_before ?? new Date(now + (OPERATOR_ACTION_DEADLINE_HOURS[a.kind] ?? 4) * 3600e3).toISOString(), ...a,
+    } as OperatorAction;
+    (data.operator_actions ??= []).push(full);
+    return full;
+  }
+
+  /**
+   * Julien 16h23 — Stripe answered. The trial is accepted ONLY if Stripe confirms the scheduled cancellation in the creating
+   * response (cancel_at_period_end=true, trialing); then the key is minted and its one-time link queued. Otherwise no key:
+   * the subscription is cancelled at once (preventive action, urgent) and a human is alerted. Idempotent.
+   */
+  completeTrialCreation(id: string, res: { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number }): Promise<
+    | { ok: true; already?: boolean; delivery?: PendingKeyDelivery; masked_email?: string; operator_actions: OperatorAction[] }
+    | { ok: false; operator_actions: OperatorAction[] }> {
+    return this.tx(async (data) => {
+      const c = data.trial_creations?.[id];
+      if (!c) return { ok: false as const, operator_actions: [] };
+      if (c.state === "created") return { ok: true as const, already: true, operator_actions: [] };
+      const nowIso = this.now().toISOString();
+      const subs = (data.stripe_subs ??= {});
+      (data.xvcache_marks ??= {})[res.subscription] ??= { at: nowIso, event: `trial_creation:${id}` }; // created by this server, with the XVcache metadata
+      c.customer = res.customer; c.subscription = res.subscription; c.attempts++; c.done_at = nowIso;
+      const p = data.pairings.find((x) => x.code_hash === c.pairing_hash);
+      const prev = subs[res.subscription];
+      if (res.cancel_at_period_end !== true || res.status !== "trialing") {
+        c.state = "refused_unscheduled"; delete c.email;
+        if (p && p.state === "pending") p.state = "refused";
+        subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? Math.floor(Date.parse(nowIso) / 1000), customer: res.customer, trial_origin: true, cancel_scheduled: false };
+        const a = this.pushAction(data, { kind: "cancel_trial_subscription", reason: "trial_cancel_not_scheduled", priority: "urgent", subscription: res.subscription, customer: res.customer, event_id: `trial_creation:${id}` });
+        return { ok: false as const, operator_actions: [{ ...a }] };
+      }
+      c.state = "created";
+      subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? Math.floor(Date.parse(nowIso) / 1000), customer: res.customer,
+        trial_origin: true, cancel_scheduled: prev?.cancel_confirmed_once && prev.cancel_scheduled === false ? false : true, cancel_confirmed_once: true };
+      const email = c.email ?? "";
+      delete c.email;
+      const api_key = newSecret("xvc_", 32);
+      const rec = this.newRecord(api_key, { plan_id: c.plan_id, quota: null, status: "trialing", default_lang: c.lang });
+      rec.stripe_customer = res.customer; rec.stripe_subscription = res.subscription; rec.stripe_trial = true;
+      if (typeof res.trial_end === "number") rec.trial_end_at = new Date(res.trial_end * 1000).toISOString();
+      if (isEmail(email)) rec.email = email;
+      data.subscriptions.push(rec);
+      if (p) { p.state = "active"; p.key_hash = rec.key_hash; }
+      const delivery = rec.email && this.keyDeliveryEnabled ? this.newDelivery(data, api_key, rec.key_hash, rec.email, c.lang, await this.getWrapKey(), `trial_creation:${id}`) : undefined;
+      const actions = delivery ? [] : [{ ...this.pushAction(data, { kind: "send_key_link", reason: "key_delivery_unavailable", priority: "high", subscription: res.subscription, customer: res.customer, event_id: `trial_creation:${id}` }) }];
+      return { ok: true as const, ...(delivery ? { delivery } : {}), ...(rec.email ? { masked_email: maskEmail(rec.email) } : {}), operator_actions: actions };
+    });
+  }
+
+  /**
+   * Julien 16h23 — at startup and on the periodic timer: pending creations to replay (same Idempotency-Key) while the key is
+   * still kept by Stripe; older ones are never replayed (a replay could create a duplicate) → "unconfirmed" + URGENT human.
+   */
+  async trialCreationsToResume(): Promise<{ pending: TrialCreationRecord[]; unconfirmed: OperatorAction[] }> {
+    const any = await this.tx((data) => Object.values(data.trial_creations ?? {}).some((c) => c.state === "pending"), false);
+    if (!any) return { pending: [], unconfirmed: [] };
+    return this.tx((data) => {
+      const now = this.now().getTime();
+      const pending: TrialCreationRecord[] = [];
+      const unconfirmed: OperatorAction[] = [];
+      for (const c of Object.values(data.trial_creations ?? {})) {
+        if (c.state !== "pending") continue;
+        if (now - Date.parse(c.created_at) <= TRIAL_CREATION_REPLAY_MAX_MS) { pending.push({ ...c }); continue; }
+        c.state = "unconfirmed"; c.done_at = new Date(now).toISOString(); delete c.email;
+        unconfirmed.push({ ...this.pushAction(data, { kind: "trial_guard_violation", reason: "trial_creation_unconfirmed", priority: "urgent", needs_human: true,
+          options: [...TRIAL_GUARD_VIOLATION_OPTIONS], event_id: `trial_creation:${c.id}` }) });
+      }
+      return { pending, unconfirmed };
+    });
   }
 
   /** Julien 16h08: did a Stripe event confirm that Stripe will cancel this trial by itself at its end? */

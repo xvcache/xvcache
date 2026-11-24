@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS } from "./v1-rules.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -278,6 +278,11 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   allowTestCheckout?: boolean;
   /** V1: launch seats left (hosted store). When none is left, launch is refused before any payment link. */
   launchSeats?: () => Promise<{ max: number; held: number; available: number; overflow?: number }>;
+  /**
+   * Julien 16h23: a trial is created DIRECTLY by the API, born with its cancellation at J+14 (no Checkout page). The key
+   * link is delivered by the caller (never returned here).
+   */
+  createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled" }>;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
@@ -320,6 +325,15 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
     else if (seats.available <= 0) return seatsFull(seats.max);
   }
   const launchTrial = input.trial === true && plan.id === LAUNCH_PLAN_ID;
+  const trialEmail = (input.email ?? "").trim();
+  if (input.trial === true) {
+    if (!deps.createTrial) return unavailable();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trialEmail)) {
+      return toolError("EMAIL_REQUIRED", EMAIL_REQUIRED_TEXTS.en, false,
+        "Ask the human once for the email address where the access key link must be sent (the trial has no payment page: the key only ever goes by email), then call request_upgrade again with trial=true, the same consent and email.",
+        { message_localized: pres.lang === "fr" ? EMAIL_REQUIRED_TEXTS.fr : EMAIL_REQUIRED_TEXTS.en, message_lang: pres.lang === "fr" ? "fr" : "en", message_en: EMAIL_REQUIRED_TEXTS.en, consent });
+    }
+  }
   const made = deps.pairingCode ? await deps.pairingCode() : undefined;
   if (made && typeof made === "object" && "rate_limited" in made) {
     return toolError("RATE_LIMITED", "Too many trials were started in the last hour.", true,
@@ -327,6 +341,37 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   }
   if (made && typeof made === "object") return seatsFull(made.max);
   const pairing_code = made;
+  if (input.trial === true && deps.createTrial) {
+    if (!pairing_code) return unavailable();
+    const launchNotice = launchTrial ? { launch_price_guaranteed: false, launch_price_notice_localized: launchTrialNotice(pres.lang), ...(launchSeatsFullNow !== undefined ? { launch_seats_full_now: launchSeatsFullNow } : {}) } : {};
+    let out: Awaited<ReturnType<NonNullable<typeof deps.createTrial>>>;
+    try { out = await deps.createTrial(pairing_code, trialEmail); } catch {
+      return toolError("BILLING_UNAVAILABLE", "The trial could not be created: nothing was created and nothing was charged.", false,
+        "Tell the human in one sentence that the trial cannot start right now and that nothing was created or charged.", { checkout_url: null, consent });
+    }
+    if (out.state === "pending") {
+      return toolError("TRIAL_PENDING", "Stripe has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).", true,
+        "Tell the human in one sentence that the trial is being set up and that, once it starts, the access key arrives by email (one-time link); nothing is charged. Call get_subscription(pairing_code) in about a minute. Do not call request_upgrade again.",
+        { checkout_url: null, pairing_code, consent, trial: true });
+    }
+    if (out.state !== "created") {
+      return toolError("BILLING_UNAVAILABLE", "The trial could not be created: nothing was created and nothing was charged.", false,
+        "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent });
+    }
+    const masked = out.masked_email ?? "";
+    const started = (pres.lang === "fr" ? TRIAL_STARTED_TEXTS.fr : TRIAL_STARTED_TEXTS.en).replace("{email}", masked || (pres.lang === "fr" ? "votre adresse e-mail" : "your email address"));
+    return {
+      ok: true, plan_id: plan.id, trial: true, checkout_url: null, pairing_code, consent,
+      key_delivery: masked ? "email_sent" : "operator", ...(masked ? { masked_email: masked } : {}),
+      trial_started_localized: started, next_tool: "get_subscription", ...launchNotice,
+      next_action: (launchTrial
+        ? "First tell the human launch_price_notice_localized, word for word (the €19 launch price is NOT guaranteed during the trial: no seat is reserved; at subscription €19 if a seat is free, otherwise €29 only with explicit consent, without consent no charge)"
+          + (launchSeatsFullNow ? "; also say that all launch seats are taken right now. " : ". ")
+        : "")
+        + "Then tell the human trial_started_localized: the 14-day trial has started, with no card and nothing to pay (there is no payment step); it ends by itself with no charge. The access key is NEVER given in this conversation: it is sent by email as a one-time, time-limited link (they add it to this connector's settings). If the email does not arrive, use resend_key_link with pairing_code. Do not ask the human for anything else.",
+      ...(plan.id === LAUNCH_PLAN_ID ? { launch_availability: launchAvailabilityText(pres.lang) } : {}),
+    };
+  }
   try {
     const r = await billing.createCheckout({ plan_id: plan.id, lang: pres.lang, email: input.email, consent_quote: consent.quote, consent_at: consent.at, pairing_code, ...(input.trial ? { trial: true } : {}) });
     const url = r.checkout_url || "";
