@@ -63,7 +63,7 @@ export function keyLinkEmail(o: { link: string; expires_at: string; lang: string
         "Bonjour,",
         "",
         "Merci pour votre abonnement XVcache Coffre horodaté.",
-        "Votre clé d'accès s'affiche une seule fois dans votre assistant IA. Si vous ne l'avez pas notée, ce lien personnel vous permet de l'afficher une seule fois :",
+        "Votre clé d'accès n'est jamais affichée dans votre assistant IA. Ce lien personnel vous permet de l'afficher une seule fois :",
         "",
         o.link,
         "",
@@ -78,7 +78,7 @@ export function keyLinkEmail(o: { link: string; expires_at: string; lang: string
         "Hello,",
         "",
         "Thank you for subscribing to XVcache Coffre horodaté.",
-        "Your access key is shown once in your AI assistant. If you did not save it, this personal link shows it once:",
+        "Your access key is never shown in your AI assistant. This personal link shows it once:",
         "",
         o.link,
         "",
@@ -157,7 +157,7 @@ export class KeyDeliveryService {
       }
     }
     await this.o.store.markDeliverySent(d.token_hash, { ok: false, error: last });
-    this.log({ ok: false, delivery: id, operator_alert: "key link email not delivered; the customer still sees the key once in the AI assistant, otherwise issue a new key" });
+    this.log({ ok: false, delivery: id, operator_alert: "key link email not delivered; the customer can ask the AI for a new link (resend_key_link), otherwise the operator follows up" });
   }
 }
 
@@ -201,7 +201,7 @@ export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerR
     const fr = st.lang === "fr";
     const until = parisTime(st.expires_at!, fr ? "fr" : "en");
     send(res, 200, page(st.lang, fr ? "Votre clé d'accès XVcache" : "Your XVcache access key",
-      `<p>${esc(fr ? "La clé s'affichera une seule fois. Préparez un endroit sûr pour la sauvegarder (gestionnaire de mots de passe), puis donnez-la à votre assistant IA." : "The key will be shown only once. Have a safe place ready to save it (password manager), then give it to your AI assistant.")}</p>`
+      `<p>${esc(fr ? "La clé s'affichera une seule fois. Préparez un endroit sûr pour la sauvegarder (gestionnaire de mots de passe), puis ajoutez-la dans les réglages du connecteur XVcache de votre assistant IA, jamais dans la conversation." : "The key will be shown only once. Have a safe place ready to save it (password manager), then add it to the XVcache connector settings of your AI assistant, never in the conversation.")}</p>`
       + `<p><small>${esc(fr ? `Lien valable jusqu'au ${until}, une seule fois.` : `Link valid until ${until}, once.`)}</small></p>`
       + `<form method="post" action="${KEY_PAGE_PREFIX}${token}"><button type="submit">${esc(fr ? "Afficher ma clé maintenant" : "Show my key now")}</button></form>`));
     return;
@@ -214,7 +214,7 @@ export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerR
     send(res, 200, page(r.lang, fr ? "Votre clé d'accès XVcache" : "Your XVcache access key",
       `<p><strong>${esc(fr ? "Sauvegardez-la maintenant : elle ne sera plus jamais affichée." : "Save it now: it will never be shown again.")}</strong></p>`
       + `<code>${esc(r.api_key)}</code>`
-      + `<p>${esc(fr ? "Donnez-la à votre assistant IA : il l'envoie dans l'en-tête « Authorization: Bearer <clé> » du serveur MCP ${mcpUrl}. Ne la collez pas dans un document ni dans un email." : "Give it to your AI assistant: it sends it in the 'Authorization: Bearer <key>' header to the MCP server ${mcpUrl}. Do not paste it into a document or an email.")}</p>`));
+      + `<p>${esc(fr ? "Ajoutez-la dans les réglages du connecteur XVcache de votre assistant IA (en-tête « Authorization: Bearer <clé> », serveur MCP ${mcpUrl}). Ne la collez ni dans la conversation, ni dans un document, ni dans un email." : "Add it to the XVcache connector settings of your AI assistant ('Authorization: Bearer <key>' header, MCP server ${mcpUrl}). Do not paste it into the conversation, a document or an email.")}</p>`));
     return;
   }
   res.writeHead(405, { Allow: "GET, POST" }).end();

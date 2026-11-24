@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { SubscriptionStore, hashSecret } from "./subscriptions.js";
 
-async function tmpStore(now?: () => Date): Promise<{ store: SubscriptionStore; dir: string }> {
+async function tmpStore(now?: () => Date, o: ConstructorParameters<typeof SubscriptionStore>[2] = {}): Promise<{ store: SubscriptionStore; dir: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xvcache-subs-"));
-  return { store: new SubscriptionStore(path.join(dir, "subscriptions.json"), now), dir };
+  return { store: new SubscriptionStore(path.join(dir, "subscriptions.json"), now, o), dir };
 }
 
 test("API keys are stored hashed; authenticate by key; unknown key → null", async () => {
@@ -42,25 +42,27 @@ test("quota: consume until QUOTA_EXCEEDED with next_reset; resets next month; us
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("pairing: pending → activation (L4 webhook stand-in) → api_key returned exactly once; expiry", async () => {
+test("pairing: pending → activation (L4 webhook stand-in) → the key is NEVER returned through the pairing; only the one-time email link reveals it; expiry", async () => {
   let now = new Date("2026-11-22T10:00:00Z");
-  const { store, dir } = await tmpStore(() => now);
+  const { store, dir } = await tmpStore(() => now, { keyDeliveryTtlMs: 24 * 3600e3 });
   const p = await store.createPairing({ plan_id: "coffre-horodate", lang: "fr", consent: { quote: "Oui", at: now.toISOString() } });
   assert.match(p.pairing_code, /^xvp_[A-Za-z0-9_-]{20,}$/);
   const pending = await store.getSubscription({ pairing_code: p.pairing_code });
   assert.equal(pending.ok, false);
   if (!pending.ok) assert.equal(pending.code, "NOT_PAID_YET");
-  await store.activatePairing(p.pairing_code, { status: "trialing", quota: 10 });
+  const act = await store.activatePairing(p.pairing_code, { status: "trialing", quota: 10, email: "client@exemple.invalid" });
+  assert.ok(act.delivery, "one-time link created");
   const first = await store.getSubscription({ pairing_code: p.pairing_code });
   assert.equal(first.ok, true);
   if (first.ok) {
     assert.equal(first.status, "trialing");
-    assert.match(String(first.api_key), /^xvc_/);
-    const again = await store.getSubscription({ pairing_code: p.pairing_code });
-    assert.equal(again.ok, true);
-    if (again.ok) assert.equal(again.api_key, null, "api_key is returned only once");
-    const byKey = await store.getSubscription({ api_key: String(first.api_key) });
+    assert.equal(first.api_key, null, "Julien 24/11: never through the pairing / the AI");
+    assert.equal(first.key_delivery?.channel, "email_link");
+    const r = await store.revealDeliveredKey(act.delivery!.token);
+    assert.ok(r.ok);
+    const byKey = await store.getSubscription({ api_key: r.ok ? r.api_key : "" });
     assert.equal(byKey.ok, true);
+    assert.equal((await store.revealDeliveredKey(act.delivery!.token)).ok, false, "link works once");
   }
   const raw = await fs.readFile(path.join(dir, "subscriptions.json"), "utf8");
   assert.ok(!raw.includes(p.pairing_code), "pairing code stored hashed");

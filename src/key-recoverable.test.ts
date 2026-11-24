@@ -159,7 +159,7 @@ async function reveal(link: string): Promise<string> {
   return m![1];
 }
 
-test("crash after Stripe 200: pairing still yields the same key after restart; email link is resent; replay mints nothing", async () => {
+test("crash after Stripe 200: after restart the email link is resumed and reveals the key (never the pairing / AI); replay mints nothing", async () => {
   const dataDir = path.join(tmp, "pairing");
   const mailLog = path.join(tmp, "pairing-mail.log");
   const first = await startHarness(dataDir, mailLog, true);
@@ -188,11 +188,11 @@ test("crash after Stripe 200: pairing still yields the same key after restart; e
 
     const ai = await connect(second.ready.url);
     const sub = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: pairing } }));
-    assert.equal(typeof sub.api_key, "string");
-    assert.match(sub.api_key, /^xvc_/);
-    const fromPairing = sub.api_key as string;
+    assert.equal(sub.status, "active");
+    assert.equal(sub.api_key, null, "Julien 24/11: never through the pairing");
     const fromLink = await reveal(link);
-    assert.equal(keyHash(fromLink), keyHash(fromPairing), `pairing and email link must yield the same key (hints ${hint(fromPairing)} / ${hint(fromLink)})`);
+    assert.match(fromLink, /^xvc_/, `link reveals the key (hint ${hint(fromLink)})`);
+    const fromPairing = fromLink;
 
     const retry = await postHook(second.ready.base, ev);
     assert.equal(retry.status, 200);
@@ -200,14 +200,14 @@ test("crash after Stripe 200: pairing still yields the same key after restart; e
     assert.equal((await readMails(mailLog)).length, 1, "replay must not send a second email");
 
     const again = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: pairing } }));
-    assert.equal(again.api_key, null, "key is shown only once via pairing");
+    assert.equal(again.api_key, null, "never via pairing");
     const store = JSON.parse(await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8"));
     assert.equal(store.subscriptions.length, 1, "no second subscription");
     assert.equal(store.subscriptions[0].key_hash, hashSecret(fromPairing));
     const wrap = await fs.readFile(path.join(dataDir, "delivery-wrap.key")).catch(() => null);
     assert.ok(wrap && wrap.length === 32, "delivery wrap key is persisted beside the store");
     const raw = await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8");
-    assert.ok(!raw.includes(fromPairing), "API key is not stored in clear after it was claimed");
+    assert.ok(!raw.includes(fromPairing), "API key is never stored in clear");
     await ai.close();
   } finally {
     await killHard(second.child);

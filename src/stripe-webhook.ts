@@ -96,11 +96,16 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         first_payment: o.payment_status === "paid" && (intOf(o.amount_total) ?? 0) > 0,
         amount_total: intOf(o.amount_total),
         currency: currencyOf(o.currency),
+        // BH3 guard: "always" = a card was required at sign-up (a V1 trial must not collect one).
+        payment_method_collection: typeof o.payment_method_collection === "string" ? o.payment_method_collection : undefined,
       };
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
-      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true, price_ids: itemPriceIds(o) };
+      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true, price_ids: itemPriceIds(o),
+        // BH3 guard: what Stripe does at the end of the trial when no payment method was added ("cancel" required).
+        trial_missing_payment_method: typeof o.trial_settings?.end_behavior?.missing_payment_method === "string" ? o.trial_settings.end_behavior.missing_payment_method : undefined,
+        has_payment_method: !!(o.default_payment_method || o.default_source) };
     case "invoice.paid":
     case "invoice.payment_failed":
       return {
@@ -109,6 +114,14 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         customer: idOf(o.customer),
         amount_paid: intOf(o.amount_paid),
         currency: currencyOf(o.currency),
+      };
+    case "customer.subscription.trial_will_end":
+      return { id, created, kind: "trial_will_end", subscription: String(o.id ?? ""), customer: idOf(o.customer), trial_end: intOf(o.trial_end) };
+    case "invoice.created":
+      return {
+        id, created, kind: "invoice_created",
+        subscription: idOf(o.subscription) ?? idOf(o.parent?.subscription_details?.subscription),
+        customer: idOf(o.customer), amount_due: intOf(o.amount_due), billing_reason: typeof o.billing_reason === "string" ? o.billing_reason : undefined,
       };
     case "charge.dispute.created":
       return { id, created, kind: "dispute", charge: idOf(o.charge), customer: idOf(o.customer) ?? idOf(o.charge?.customer) };
@@ -133,11 +146,28 @@ export type WebhookLog = (line: Record<string, unknown>) => void;
  */
 export type LineItemsFetcher = (sessionId: string) => Promise<Obj[] | null | undefined>;
 
-/** Executor for operator actions (refund + cancel, plan switch request). Only called when billingActionsAutomatic. */
-export type BillingActions = {
+/**
+ * Stripe-side actions, behind a mockable interface. NOT wired on the hosted server (no Stripe key there, by design).
+ * What each would do with a (restricted) key:
+ * - stopFutureCharges: POST /v1/subscriptions/:id {pause_collection[behavior]=void} or cancel_at_period_end=true.
+ * - refundAndCancel: POST /v1/refunds {payment_intent} + DELETE /v1/subscriptions/:id.
+ * - endTrialWithoutCharge: POST /v1/subscriptions/:id {cancel_at_period_end=true} BEFORE trial_end → no invoice at all.
+ * - switchToEssentielWithConsent: POST /v1/subscriptions/:id {items[0][id], items[0][price]=<Essentiel>, proration_behavior=none}
+ *   ONLY after the customer's recorded explicit consent.
+ * - setLaunchPaymentLinkActive: POST /v1/payment_links/:id {active=false|true}.
+ * V1 (Julien 24/11): only the Payment Link toggles could ever be automated; money and plan changes stay human.
+ */
+export type StripeBillingActions = {
+  stopFutureCharges(a: OperatorAction): Promise<void>;
   refundAndCancel(a: OperatorAction): Promise<void>;
-  requestPlanSwitch(a: OperatorAction): Promise<void>;
+  endTrialWithoutCharge(a: OperatorAction): Promise<void>;
+  switchToEssentielWithConsent(a: OperatorAction): Promise<void>;
+  setLaunchPaymentLinkActive(a: OperatorAction, active: boolean): Promise<void>;
 };
+/** @deprecated name kept for 825c956 callers. */
+export type BillingActions = StripeBillingActions;
+/** Kinds that need no human choice nor customer consent; everything else is never executed by the server. */
+export const AUTOMATABLE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze(["deactivate_launch_payment_link", "reactivate_launch_payment_link"]);
 
 /** HTTP handler for POST /stripe/webhook. Never logs secrets nor personal data (ids and types only). */
 export type StripeWebhookOptions = {
@@ -150,7 +180,7 @@ export type StripeWebhookOptions = {
   priceTable?: PriceTable | PriceTableLoad;
   stripePriceTablePath?: string;
   fetchLineItems?: LineItemsFetcher;
-  billingActions?: BillingActions;
+  billingActions?: StripeBillingActions;
   /** Default BILLING_ACTIONS_AUTOMATIC (false): actions are only queued + alerted. */
   billingActionsAutomatic?: boolean;
   /** Operator alert (no personal data). Default: stderr. */
@@ -232,6 +262,11 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     norm.plan_id = check.plan_id;
     if (check.trial) norm.trial = true;
   }
+  if (norm.kind === "trial_will_end" && entryTable.ok) {
+    const ids = itemPriceIds(evt.data?.object ?? {}) ?? [];
+    const e = entryTable.table.entries.find((x) => x.price_id && ids.includes(x.price_id));
+    if (e) norm.plan_id = e.plan_id;
+  }
   let r: BillingResult;
   try {
     r = await o.store.applyBillingEvent(norm);
@@ -240,7 +275,7 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     reply(500, { ok: false, error: "store error" }); // Stripe retries
     return;
   }
-  if (r.operator_action) await operatorAction(r.operator_action, evt, o, log);
+  for (const a of [...(r.operator_action ? [r.operator_action] : []), ...(r.operator_actions ?? [])]) await operatorAction(a, evt, o, log, r.last_chance === true);
   if (r.rejected) {
     // V1: no launch seat left (or non-EUR payment): no key, no subscription; listed for the operator. 200 so Stripe does not retry.
     log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, reason: r.rejected });
@@ -261,15 +296,17 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
  * actions are explicitly enabled AND an executor is wired, run it before answering Stripe (a failure stays "failed" in
  * the queue; Stripe still gets 200 since the event itself is recorded).
  */
-async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptions, log: WebhookLog): Promise<void> {
-  const auto = (o.billingActionsAutomatic ?? BILLING_ACTIONS_AUTOMATIC) && !!o.billingActions;
-  const msg = `xvcache-billing operator action ${a.kind} (${a.reason}) for subscription ${a.subscription ?? "?"} customer ${a.customer ?? "?"} event ${evt.id}: ${auto ? "executing" : "pending, run it by hand (xvcache-remote --billing-actions)"}`;
-  log({ ok: false, operator_alert: true, event: evt.id, type: evt.type, action: a.id, kind: a.kind, reason: a.reason, subscription: a.subscription, status: a.status, automatic: auto });
+async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptions, log: WebhookLog, lastChance = false): Promise<void> {
+  const auto = (o.billingActionsAutomatic ?? BILLING_ACTIONS_AUTOMATIC) && !!o.billingActions && AUTOMATABLE_ACTION_KINDS.includes(a.kind);
+  const msg = `xvcache-billing ${a.priority.toUpperCase()} operator action ${a.kind} (${a.reason}) for subscription ${a.subscription ?? "-"} customer ${a.customer ?? "-"} event ${evt.id} (${evt.type})`
+    + `${lastChance ? " LAST CHANCE: draft invoice created, automatic charge in about 1 h" : ""}; owner ${a.owner}; due before ${a.due_before}`
+    + `${a.options ? `; options ${a.options.join(" | ")}` : ""}${a.default_without_consent ? `; without explicit consent: ${a.default_without_consent}` : ""}`
+    + `: ${auto ? "executing" : "to do by hand (xvcache-remote --billing-actions)"}`;
+  log({ ok: false, operator_alert: true, event: evt.id, type: evt.type, action: a.id, kind: a.kind, reason: a.reason, priority: a.priority, due_before: a.due_before, subscription: a.subscription, status: a.status, automatic: auto, ...(lastChance ? { last_chance: true } : {}) });
   try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(msg); } catch { /* alerting must not break the webhook */ }
   if (!auto || a.status !== "pending") return;
   try {
-    if (a.kind === "refund_and_cancel") await o.billingActions!.refundAndCancel(a);
-    else await o.billingActions!.requestPlanSwitch(a);
+    await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
     await o.store.markOperatorAction(a.id, { ok: true });
     a.status = "executed";
   } catch (e) {

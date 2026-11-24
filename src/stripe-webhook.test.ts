@@ -6,7 +6,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HostedWitness } from "./witness.js";
-import { SubscriptionStore, checkoutRef } from "./subscriptions.js";
+import { SubscriptionStore, checkoutRef, type PendingKeyDelivery } from "./subscriptions.js";
 import { startRemoteServer } from "./remote.js";
 import { verifyStripeSignature, signStripePayload, normalizeStripeEvent, paymentLinkBilling, STRIPE_WEBHOOK_PATH } from "./stripe-webhook.js";
 import { EXAMPLE_PRICE_TABLE, exampleCheckoutPayment } from "./stripe-price-table.js";
@@ -22,12 +22,15 @@ const body = (r: unknown): Record<string, any> => JSON.parse((r as ToolOut).cont
 
 async function setup(name: string, secret: string | null = SECRET) {
   const dataDir = path.join(tmp, name);
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"));
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { keyDeliveryTtlMs: 24 * 3600e3 });
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, unknown>[] = [];
-  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: secret ?? undefined, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE });
+  // Julien 24/11: the key leaves the server only through the one-time email link (captured here instead of emailed).
+  const deliveries: PendingKeyDelivery[] = [];
+  const keyDelivery = { deliver: (d: PendingKeyDelivery) => { deliveries.push(d); }, setPublicBaseUrl: () => {}, resume: async () => {} } as any;
+  const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: secret ?? undefined, billingTestMode: true, billingLog: (l) => logs.push(l), stripePriceTable: EXAMPLE_PRICE_TABLE, keyDelivery });
   const hook = srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH);
-  return { store, srv, hook, logs, dataDir };
+  return { store, srv, hook, logs, dataDir, deliveries };
 }
 
 let seq = 0;
@@ -75,8 +78,8 @@ test("payment link billing: client_reference_id is the public pairing ref (never
   assert.equal(paymentLinkBilling("https://evil.example/pay"), undefined);
 });
 
-test("webhook end to end: request_upgrade → checkout.session.completed → get_subscription (key once) → past_due → active → canceled; idempotent; dispute flagged", async () => {
-  const { srv, hook, store, logs, dataDir } = await setup("e2e");
+test("webhook end to end: request_upgrade → checkout.session.completed → get_subscription (never the key; one-time email link) → past_due → active → canceled; idempotent; dispute flagged", async () => {
+  const { srv, hook, store, logs, dataDir, deliveries } = await setup("e2e");
   try {
     const c = new Client({ name: "t", version: "0" });
     await c.connect(new StreamableHTTPClientTransport(new URL(srv.url)));
@@ -90,7 +93,7 @@ test("webhook end to end: request_upgrade → checkout.session.completed → get
     // subscription.created may arrive BEFORE checkout.session.completed
     const t0 = Math.floor(Date.now() / 1000);
     assert.equal((await post(hook, evt("customer.subscription.created", { id: "sub_1", customer: "cus_1", status: "active" }, t0))).status, 200);
-    const done = evt("checkout.session.completed", { id: "cs_test_1", client_reference_id: ref, customer: "cus_1", subscription: "sub_1", payment_status: "paid", ...exampleCheckoutPayment() }, t0);
+    const done = evt("checkout.session.completed", { id: "cs_test_1", client_reference_id: ref, customer: "cus_1", subscription: "sub_1", payment_status: "paid", customer_details: { email: "client@exemple.invalid" }, ...exampleCheckoutPayment() }, t0);
     const r1 = await post(hook, done);
     assert.equal(r1.status, 200);
     assert.equal(r1.json.duplicate, false);
@@ -98,11 +101,14 @@ test("webhook end to end: request_upgrade → checkout.session.completed → get
     assert.equal(r2.status, 200);
     assert.equal(r2.json.duplicate, true);
 
-    const sub = body(await c.callTool({ name: "get_subscription", arguments: { pairing_code: up.pairing_code } }));
-    assert.equal(sub.status, "active");
-    assert.match(sub.api_key, /^xvc_/);
-    assert.equal(sub.default_lang, "fr");
-    assert.equal(body(await c.callTool({ name: "get_subscription", arguments: { pairing_code: up.pairing_code } })).api_key, null, "key shown once");
+    const view = body(await c.callTool({ name: "get_subscription", arguments: { pairing_code: up.pairing_code } }));
+    assert.equal(view.status, "active");
+    assert.equal(view.api_key, null, "never returned to the AI");
+    assert.equal(view.default_lang, "fr");
+    assert.equal(new Set(deliveries.map((d) => d.token)).size, 1, "one link even after the Stripe retry (the retry only re-queues the same unsent link)");
+    const revealed = await store.revealDeliveredKey(deliveries[0].token);
+    assert.ok(revealed.ok);
+    const sub = { api_key: revealed.ok ? revealed.api_key : "" };
     assert.equal((await store.authenticate(sub.api_key))!.stripe_customer, "cus_1");
 
     assert.equal((await post(hook, evt("invoice.payment_failed", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_1" } } }, t0 + 10))).status, 200);
@@ -127,7 +133,7 @@ test("webhook end to end: request_upgrade → checkout.session.completed → get
     // unlinked checkout is recorded for the operator, no key minted
     assert.equal((await post(hook, evt("checkout.session.completed", { id: "cs_test_2", client_reference_id: null, customer: "cus_2", subscription: "sub_2", payment_status: "paid", ...exampleCheckoutPayment() }))).status, 200);
     const raw = await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8");
-    assert.ok(!raw.includes(sub.api_key), "plain key erased after first read");
+    assert.ok(!raw.includes(sub.api_key), "plain key never stored");
     assert.equal(JSON.parse(raw).unlinked_checkouts.length, 1);
     assert.ok(logs.every((l) => !JSON.stringify(l).includes(SECRET)));
   } finally { await srv.close(); }

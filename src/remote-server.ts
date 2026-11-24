@@ -46,7 +46,10 @@ if (emailOn && env.XVCACHE_PUBLIC_URL && !/^https:\/\//.test(env.XVCACHE_PUBLIC_
 const keyEmail = emailOn && !emailMissing.length;
 if (emailOn && !keyEmail) operatorAlert(`key email requested but disabled: missing or invalid ${emailMissing.join(", ")}`);
 
-const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, keyEmail ? { keyDeliveryTtlMs: linkTtlMs } : {});
+const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, {
+  ...(keyEmail ? { keyDeliveryTtlMs: linkTtlMs } : {}),
+  operatorOwner: env.XVCACHE_OPERATOR_OWNER?.trim() || undefined,
+});
 
 if (process.argv[2] === "--create-key") {
   const quota = process.argv[3] ? Number(process.argv[3]) : null;
@@ -108,7 +111,9 @@ const allowTestCheckout = env.XVCACHE_STRIPE_ALLOW_TEST_CHECKOUT === "1";
 const testLink = isTestPaymentLink(linkUrl);
 // Until sales open, request_upgrade must return BILLING_UNAVAILABLE with no payment link.
 // A Stripe TEST link is never served in production unless XVCACHE_STRIPE_ALLOW_TEST_CHECKOUT=1 (local tests only).
-const billing = (webhookSecret && salesOpen && linkUrl && (!testLink || allowTestCheckout)) ? paymentLinkBilling(linkUrl) : undefined;
+// Julien 24/11: the key is delivered ONLY by the one-time email link → no sale can open without the key email.
+const billing = (webhookSecret && salesOpen && linkUrl && keyEmail && (!testLink || allowTestCheckout)) ? paymentLinkBilling(linkUrl) : undefined;
+if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT opened: the API key is only delivered by the one-time email link (XVCACHE_KEY_EMAIL=on and its settings are required)");
 const priceTable = loadStripePriceTableFromEnv();
 process.stderr.write(priceTableStartupMessage(priceTable) + "\n");
 if (!priceTable.ok) operatorAlert(priceTableStartupMessage(priceTable));
@@ -126,6 +131,8 @@ const srv = await startRemoteServer({
   stripePriceTable: priceTable,
   // Recette fixes 2–4: money received without key/seat → operator alert + queued action (no Stripe key here: no executor, no line-items fetcher).
   onOperatorAlert: operatorAlert,
+  // BH3: static Stripe customer-portal login link (no key) handed out by request_trial_conversion only after the seat check.
+  stripePortalUrl: /^https:\/\/billing\.stripe\.com\//.test(env.XVCACHE_STRIPE_PORTAL_URL ?? "") ? env.XVCACHE_STRIPE_PORTAL_URL : undefined,
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? "on" : "off"})\n`);

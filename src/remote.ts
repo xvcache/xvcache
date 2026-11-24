@@ -11,7 +11,7 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type BillingActions } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -49,9 +49,11 @@ export type RemoteOptions = {
   /** Recette fixes: operator alerts (money without key/seat), optional mockable line-items fetcher and action executor. */
   onOperatorAlert?: (message: string) => void;
   fetchLineItems?: LineItemsFetcher;
-  billingActions?: BillingActions;
+  billingActions?: StripeBillingActions;
   /** Default BILLING_ACTIONS_AUTOMATIC (false). */
   billingActionsAutomatic?: boolean;
+  /** BH3: Stripe customer-portal login URL (static, no key) where a trial adds its payment method AFTER the seat check. */
+  stripePortalUrl?: string;
 };
 
 
@@ -81,7 +83,26 @@ const LABEL_DESC = `Short neutral label shown on the PDF report (max ${MAX_LABEL
  * Recette fix 6: what the AI may do depends on the status (certify only when active / trialing).
  * Fix 4: a trial converted while the launch seats were full is told the launch price was not granted.
  */
-function statusNextAction(r: { status: string; pdf_access_until?: string; launch_seat?: string; launch_overflow_action?: string; trial_expired?: boolean }): string {
+/** Julien 24/11 (Q7 option B): the key reaches the human only through the emailed one-time link, never through the AI. */
+function keyDeliveryNextAction(k: { status: string; expires_at?: string }, r: { status: string; pdf_access_until?: string; launch_seat?: string; trial_expired?: boolean }): string {
+  const never = " Never ask the human to paste the key into this conversation, and never repeat it.";
+  if (r.status !== "active" && r.status !== "trialing") return statusNextAction(r);
+  switch (k.status) {
+    case "sent":
+    case "pending":
+      return "Payment confirmed. The access key is NOT given here: a one-time link was sent to the payer's email" + (k.expires_at ? ` (valid until ${k.expires_at.slice(0, 16).replace("T", " ")} UTC)` : "")
+        + ". Tell the human to open it, save the key in a password manager and add it to this XVcache connector's settings (Authorization: Bearer <key>). If the email does not arrive, call resend_key_link." + never;
+    case "failed":
+    case "expired":
+      return "The key email could not be delivered or the link expired. Call resend_key_link with the same pairing_code (no new payment)." + never;
+    case "revealed":
+      return "The key was already shown once through the email link. If the human saved it and it is set in this connector, call certify_document; if it was lost, they must contact the operator." + never;
+    default:
+      return "Payment confirmed. The key link will be sent by email by the operator (automatic email unavailable). Tell the human; nothing to pay again." + never;
+  }
+}
+
+function statusNextAction(r: { status: string; pdf_access_until?: string; launch_seat?: string; trial_expired?: boolean }): string {
   if (r.status === "canceled") {
     return "The subscription is canceled (ended): do not certify new documents with this key. Existing proofs stay verifiable; their PDF reports can still be downloaded with get_report_pdf"
       + (r.pdf_access_until ? ` until ${r.pdf_access_until.slice(0, 10)}` : "")
@@ -92,10 +113,11 @@ function statusNextAction(r: { status: string; pdf_access_until?: string; launch
       + (r.pdf_access_until ? ` until ${r.pdf_access_until.slice(0, 10)}` : "") + ".";
   }
   let next = "Call certify_document with the SHA-256 of the file.";
+  if (r.launch_seat === "not_available_at_trial_end") {
+    return next + " Note for the human: at the end of the trial no launch-price seat is left. They will be asked for their explicit consent to continue on Essentiel at €29 excl. VAT / month; without a clear yes, the trial simply ends with no charge. No automatic price change.";
+  }
   if (r.launch_seat === "not_granted_seats_full") {
-    next += r.launch_overflow_action === "refund_and_cancel"
-      ? " Note for the human: the launch price could not be kept when the trial ended (the 50 launch seats were taken); the operator will refund and cancel this subscription."
-      : " Note for the human: the launch price could not be kept when the trial ended (the 50 launch seats were taken); the operator will contact them to continue at the Essentiel price (€29 excl. VAT / month) only with their consent, otherwise refund and cancel.";
+    next += " Note for the human: the launch price could not be kept when the trial ended (the 50 launch seats were taken); the operator stops the next charges and will either refund and cancel, or offer Essentiel at €29 excl. VAT / month only with their explicit consent.";
   }
   return next;
 }
@@ -347,25 +369,59 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         pairingCode: async () => {
           const requested = (input.plan_id ?? "").trim();
           const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;
-          return (await opts.store.createPairing({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() } })).pairing_code;
+          const made = await opts.store.createPairingIfAvailable({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() } });
+          return "pairing_code" in made ? made.pairing_code : made;
         },
       });
       return r.ok === false ? err(r as unknown as ToolError) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Stripe TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
     });
 
     s.registerTool("get_subscription", {
-      description: "Status of the subscription. With pairing_code (from request_upgrade): NOT_PAID_YET while the human pays (retry about every 20 s, do not ask), then api_key EXACTLY ONCE. When api_key is returned: show it to the human immediately in your reply, once, and tell them to save it now in a password manager, because this tool never returns it again. Keep it for the next calls (Authorization: Bearer <key>). With the API key in the header: status, plan, usage. Free.",
+      description: "Status of the subscription. With pairing_code (from request_upgrade): NOT_PAID_YET while the human pays (retry about every 20 s, do not ask), then the status and key_delivery. The API key is NEVER returned to you: it is sent to the payer's email as a one-time, time-limited link; the human adds it to this connector's settings (Authorization: Bearer <key>), never in the conversation. If the email did not arrive or the link expired: resend_key_link. With the API key in the header: status, plan, usage. Free.",
       inputSchema: { pairing_code: z.string().optional() },
     }, async ({ pairing_code }) => {
       const r = await opts.store.getSubscription(pairing_code ? { pairing_code } : { api_key: apiKey ?? undefined });
       if (!r.ok) return err(apiKey || pairing_code ? r : paymentRequired());
-      const once = "Show api_key to the human NOW, once, in your reply, and tell them to save it immediately (password manager): it will never be returned again by this tool."
-        + (opts.keyDelivery ? " A one-time link to view it once was also emailed to the payer (the key itself is never emailed; the link expires after 24 h)." : "")
-        + " Then send it as 'Authorization: Bearer <key>' and call certify_document.";
-      const pub: Record<string, unknown> = { ...r, next_action: r.api_key ? once : statusNextAction(r) };
+      const pub: Record<string, unknown> = { ...r, next_action: pairing_code && r.key_delivery ? keyDeliveryNextAction(r.key_delivery, r) : statusNextAction(r) };
       delete pub.quota;
       delete pub.next_reset;
       return json(pub);
+    });
+
+    s.registerTool("resend_key_link", {
+      description: "Only if the human says the key email did not arrive or the link expired: sends a NEW one-time, time-limited link to the payer's email on file (no new payment). The previous link stops working. Limited frequency. Never returns the key. Free.",
+      inputSchema: { pairing_code: z.string() },
+    }, async ({ pairing_code }) => {
+      if (!opts.keyDelivery) return err(toolError("KEY_EMAIL_UNAVAILABLE", "Key links by email are not available on this server.", false, "Tell the human that the operator will send the key link; do not ask for anything else."));
+      const r = await opts.store.resendKeyLink(pairing_code);
+      if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
+      opts.keyDelivery.deliver(r.delivery);
+      return json({ ok: true, sent_to: r.masked_email, expires_at: r.delivery.expires_at,
+        next_action: "Tell the human a new link was sent to " + r.masked_email + " (check spam). It works once, until " + r.delivery.expires_at.slice(0, 16).replace("T", " ") + " UTC; earlier links no longer work. They add the key to this connector's settings, not to the conversation." });
+    });
+
+    s.registerTool("request_trial_conversion", {
+      description: "Only when the human, during a paid-plan trial, says they want to continue after the trial. Checks the launch price availability NOW. Seat free: returns where the human adds a payment method (never in the conversation). Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month is possible ONLY with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote); without it the trial ends with no charge. Never charges. Needs the API key.",
+      inputSchema: { choice: z.enum(["launch", "essentiel"]).optional(), human_confirmed: z.boolean().optional(), consent_quote: z.string().optional() },
+    }, async ({ choice, human_confirmed, consent_quote }) => {
+      const a = await auth(apiKey, "read");
+      if ("code" in a) return err(a);
+      const c = choice ?? "launch";
+      if (c === "essentiel" && !(human_confirmed === true && (consent_quote ?? "").trim())) {
+        return err(toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge."));
+      }
+      const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}) });
+      if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
+      const until = r.trial_end_at ? ` before ${r.trial_end_at.slice(0, 16).replace("T", " ")} UTC` : " before the end of the trial";
+      if (r.plan_id === "essentiel" && r.operator_action) {
+        if (r.operator_action) opts.onOperatorAlert?.(`[XVcache] operator action ${r.operator_action.kind} (${r.operator_action.priority}) subscription=${r.operator_action.subscription} due=${r.operator_action.due_before}`);
+        return json({ ok: true, plan_id: "essentiel", consent_recorded: true,
+          next_action: "Tell the human in two sentences: their consent to €29 excl. VAT / month is recorded; the operator switches the subscription and then sends them where to add a payment method" + until + ". Nothing is charged before that." });
+      }
+      const url = opts.stripePortalUrl;
+      return json({ ok: true, plan_id: r.plan_id, ...(r.launch_seat ? { launch_seat: r.launch_seat } : {}), ...(url ? { payment_method_url: url } : {}),
+        next_action: (url ? `Give the human this link to add a payment method${until}: ${url}.` : `Tell the human the operator will send them where to add a payment method${until}.`)
+          + " They enter card details only on that Stripe page, never in the conversation. Without a payment method the trial ends with no charge." });
     });
 
     s.registerTool("get_usage", {

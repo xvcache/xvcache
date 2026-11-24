@@ -37,7 +37,7 @@ async function connect(url: string, apiKey?: string): Promise<Client> {
 
 async function setup(name: string, o: { fetchImpl?: FetchLike; billing?: Billing; window?: number } = {}) {
   const dataDir = path.join(tmp, name);
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"));
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { keyDeliveryTtlMs: 24 * 3600e3 });
   const witness = new HostedWitness({ dataDir, tsa: certignaLike(), ots: { enabled: false, calendars: [] }, batchWindowMs: o.window ?? 200, fetchImpl: o.fetchImpl, onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir, port: 0, billing: o.billing });
   return { store, witness, srv, dataDir };
@@ -230,12 +230,15 @@ test("single-question journey (fake billing, tests only): get_offer → present_
     const notPaid = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: up.pairing_code } }));
     assert.equal(notPaid.code, "NOT_PAID_YET");
     assert.equal(notPaid.retryable, true);
-    await store.activatePairing(pairing!, { status: "trialing", quota: 50 }); // stands in for the L4 Stripe webhook
+    // Stands in for the L4 Stripe webhook; the key goes ONLY through the one-time email link (Julien 24/11).
+    const act = await store.activatePairing(pairing!, { status: "trialing", quota: 50, email: "client@exemple.invalid" });
     const sub = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: up.pairing_code } }));
     assert.equal(sub.status, "trialing");
-    assert.match(sub.api_key, /^xvc_/);
+    assert.equal(sub.api_key, null);
     assert.equal(sub.default_lang, "nl");
-    const lawyer = await connect(srv.url, sub.api_key);
+    const shown = await store.revealDeliveredKey(act.delivery!.token);
+    assert.ok(shown.ok);
+    const lawyer = await connect(srv.url, shown.ok ? shown.api_key : "");
     const cert = await lawyer.callTool({ name: "certify_document", arguments: { sha256: sha("pleidooi.pdf"), label: "Pleidooi v2" } }) as ToolOut;
     const cb = body(cert);
     assert.equal(cb.lang, "nl");

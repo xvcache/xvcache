@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText } from "./v1-rules.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -197,6 +197,8 @@ export type Presentation = {
   consent_prompt: string;
   disclaimers: string[];
   price: Record<string, unknown>;
+  /** V1: the launch price depends on availability at the paid subscription (product text, for review by Sophie). */
+  launch_availability: string;
   next_tool: "request_upgrade";
   instructions_for_ai: string;
 };
@@ -245,6 +247,7 @@ export function presentToClient(input: PresentInput = {}, flags: { trialLive?: b
     consent_prompt: String(o.consent_prompt),
     disclaimers: o.legal_limits as string[],
     price: priceBlock(lang, o),
+    launch_availability: launchAvailabilityText(lang),
     next_tool: "request_upgrade",
     instructions_for_ai:
       `Show message_markdown, then show consent_prompt once and wait for the human's yes/no. This consent is the only question of the flow: never ask anything else (language, plan, time zone, labels have defaults). If yes, call request_upgrade(plan_id="essentiel"|"cabinet"|"launch", human_confirmed=true, consent_quote=<the human's exact words>, lang="${lang}"). Sales are not open yet.`,
@@ -267,7 +270,10 @@ export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: 
 
 /** request_upgrade: refuses without explicit consent; never charges; returns a Checkout URL from the billing provider. */
 export async function requestUpgradeFlow(input: UpgradeInput, deps: {
-  billing?: Billing; pairingCode?: () => string | Promise<string>; allowTestCheckout?: boolean;
+  billing?: Billing;
+  /** Hosted: creates the pairing; for launch the seat check and the creation are one atomic step (Oracle 1). */
+  pairingCode?: () => string | { launch_seats_full: true; max: number } | Promise<string | { launch_seats_full: true; max: number }>;
+  allowTestCheckout?: boolean;
   /** V1: launch seats left (hosted store). When none is left, launch is refused before any payment link. */
   launchSeats?: () => Promise<{ max: number; held: number; available: number; overflow?: number }>;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
@@ -295,15 +301,16 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   if (!billing.live) {
     return unavailable();
   }
+  const seatsFull = (max: number) => toolError("LAUNCH_SEATS_FULL", `The ${max} launch-price seats are all taken.`, false,
+    `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
+    { checkout_url: null, consent, launch_seats: { max, available: 0 }, next_tool: "present_to_client", launch_availability: launchAvailabilityText(pres.lang) });
   if (plan.id === LAUNCH_PLAN_ID && deps.launchSeats) {
     const seats = await deps.launchSeats();
-    if (seats.available <= 0) {
-      return toolError("LAUNCH_SEATS_FULL", `The ${seats.max} launch-price seats are all taken.`, false,
-        `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
-        { checkout_url: null, consent, launch_seats: { max: seats.max, available: 0 }, next_tool: "present_to_client" });
-    }
+    if (seats.available <= 0) return seatsFull(seats.max);
   }
-  const pairing_code = deps.pairingCode ? await deps.pairingCode() : undefined;
+  const made = deps.pairingCode ? await deps.pairingCode() : undefined;
+  if (made && typeof made === "object") return seatsFull(made.max);
+  const pairing_code = made;
   try {
     const r = await billing.createCheckout({ plan_id: plan.id, lang: pres.lang, email: input.email, consent_quote: consent.quote, consent_at: consent.at, pairing_code });
     const url = r.checkout_url || "";
@@ -320,7 +327,8 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       consent,
       what_happens_next_localized: null,
       next_tool: "get_subscription",
-      next_action: "Give checkout_url to the human. After payment, call get_subscription(pairing_code) until status is active or trialing; keep the api_key it returns once. Do not ask the human for anything.",
+      next_action: "Give checkout_url to the human. After payment, call get_subscription(pairing_code) until status is active or trialing. The access key is NEVER given in this conversation: it is sent to the payer's email as a one-time, time-limited link. Do not ask the human for anything.",
+      ...(plan.id === LAUNCH_PLAN_ID ? { launch_availability: launchAvailabilityText(pres.lang) } : {}),
     };
   } catch (e) {
     return toolError("BILLING_UNAVAILABLE", `Checkout could not be created: ${e instanceof Error ? e.message : String(e)}`, true,

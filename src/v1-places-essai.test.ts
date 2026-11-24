@@ -119,15 +119,13 @@ test("V1 constants: 29/19 € HT EUR, Cabinet not sold, 50 launch seats, release
   assert.equal(TRIAL_CONSUMES_LAUNCH_SEAT, false);
 });
 
-test("release policy helper: period_end releases only on the effective end (deleted/canceled); cancel_request also on cancel_at_period_end", () => {
+test("release policy helper (Julien 24/11: period_end is the ONLY policy): released only on the effective end (deleted/canceled)", () => {
   const upd = { status: "active" as const, cancel_at_period_end: true };
   const end = { status: "canceled" as const, cancel_at_period_end: false };
   const pastDue = { status: "past_due" as const, cancel_at_period_end: false };
-  assert.equal(launchSeatReleased(upd, "period_end"), false);
-  assert.equal(launchSeatReleased(end, "period_end"), true);
-  assert.equal(launchSeatReleased(pastDue, "period_end"), false, "a failed renewal is not a termination");
-  assert.equal(launchSeatReleased(upd, "cancel_request"), true);
-  assert.equal(launchSeatReleased(end, "cancel_request"), true);
+  assert.equal(launchSeatReleased(upd), false, "a cancellation request keeps the seat until the end of the paid period");
+  assert.equal(launchSeatReleased(end), true);
+  assert.equal(launchSeatReleased(pastDue), false, "a failed renewal is not a termination");
 });
 
 test("seat counted at the first successful payment of a launch subscription only (Essentiel takes none)", async () => {
@@ -142,7 +140,7 @@ test("seat counted at the first successful payment of a launch subscription only
     assert.equal(r.json.ok, true);
     assert.equal((await store.launchSeats()).held, 1);
     const sub = await store.getSubscription({ pairing_code: l.code });
-    assert.ok(!("code" in sub) && sub.api_key, "launch key minted");
+    assert.ok(!("code" in sub) && sub.key_hint && sub.api_key === null, "launch key minted, never returned to the AI (email link only)");
   } finally { await srv.close(); }
 });
 
@@ -240,11 +238,13 @@ test("termination at the end of the period (policy period_end): cancel_at_period
   } finally { await srv.close(); }
 });
 
-test("release policy is one switch: with cancel_request the seat is freed when the cancellation is requested", async () => {
-  const { store, srv, hook } = await setup("cancel-request", { seatReleasePolicy: "cancel_request" });
+test("no other release route: a cancellation request (cancel_at_period_end) keeps the seat; only the effective end frees it", async () => {
+  const { store, srv, hook } = await setup("cancel-request");
   try {
     const [sub] = await fillSeats(store, hook, 1);
     await post(hook, subEvent(sub, "customer.subscription.updated", { status: "active", cancel_at_period_end: true }));
+    assert.equal((await store.launchSeats()).held, 1);
+    await post(hook, subEvent(sub, "customer.subscription.deleted"));
     assert.equal((await store.launchSeats()).held, 0);
   } finally { await srv.close(); }
 });
@@ -275,7 +275,7 @@ test("trial → paid (Stripe-style trial, real webhook shape: 0 €, no line_ite
     await post(hook, invoice(sub, { paid: true, amount: 0 }));
     assert.equal((await store.launchSeats()).held, 0, "trial: no seat");
     const s = await store.getSubscription({ pairing_code: p.code });
-    assert.ok(!("code" in s) && s.api_key);
+    assert.ok(!("code" in s) && s.key_hint && s.api_key === null);
     await post(hook, subEvent(sub, "customer.subscription.updated", { status: "active" }));
     await post(hook, invoice(sub, { paid: true, amount: 1900 }));
     assert.equal((await store.launchSeats()).held, 1, "seat at the first real payment");

@@ -10,8 +10,9 @@ import { DEFAULT_TRIAL_DAYS, DEFAULT_TRIAL_QUOTA, type SubscriptionStore } from 
  *       id, status, plan, expires_at, quota (no key, no full hash, no email).
  *   xvcache-remote --billing-actions
  *       money received without key / seat (recette fixes 2–4): refunds, cancellations, plan switches to do by hand.
- *   xvcache-remote --mark-billing-action <act_…> [--failed "reason"]
- *       after doing it in the Stripe dashboard: status → executed (or failed).
+ *   xvcache-remote --mark-billing-action <act_…> [--in-progress | --failed "reason"]
+ *       taken in charge (in_progress), then done in the Stripe dashboard (executed) or failed. Each action shows its
+ *       owner, deadline (due_before), priority and status; urgent ones first.
  * "One trial per organisation" stays a manual rule: --note is free text, no SIREN / organisation field (decision of Julien, 23/11/2026).
  */
 export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--list-keys", "--billing-actions", "--mark-billing-action"] as const;
@@ -53,11 +54,12 @@ export async function runOperatorCommand(argv: string[], store: SubscriptionStor
     }
     if (cmd === "--mark-billing-action") {
       const id = argv[1];
-      if (!id || !id.startsWith("act_")) { io.err("usage: xvcache-remote --mark-billing-action <act_…> [--failed reason]\n"); return 2; }
+      if (!id || !id.startsWith("act_")) { io.err("usage: xvcache-remote --mark-billing-action <act_…> [--in-progress | --failed reason]\n"); return 2; }
       if (!(await store.operatorActions()).some((a) => a.id === id)) { io.err(`mark-billing-action: unknown ${id}\n`); return 1; }
       const failed = opt(argv, "--failed");
-      await store.markOperatorAction(id, failed === undefined ? { ok: true } : { ok: false, error: failed });
-      io.out(JSON.stringify({ ok: true, id, status: failed === undefined ? "executed" : "failed" }) + "\n");
+      const inProgress = argv.includes("--in-progress");
+      await store.markOperatorAction(id, inProgress ? { ok: false, inProgress: true } : failed === undefined ? { ok: true } : { ok: false, error: failed });
+      io.out(JSON.stringify({ ok: true, id, status: inProgress ? "in_progress" : failed === undefined ? "executed" : "failed" }) + "\n");
       return 0;
     }
     const keys = await store.listKeys();

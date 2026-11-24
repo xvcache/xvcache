@@ -12,11 +12,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HostedWitness } from "./witness.js";
-import { SubscriptionStore, checkoutRef } from "./subscriptions.js";
+import { SubscriptionStore, checkoutRef, type PendingKeyDelivery } from "./subscriptions.js";
 import { startRemoteServer } from "./remote.js";
 import { signStripePayload, paymentLinkBilling, STRIPE_WEBHOOK_PATH, type LineItemsFetcher, type BillingActions } from "./stripe-webhook.js";
 import type { PriceTable } from "./stripe-price-table.js";
 import { FULL_SEATS_POLICY, DUPLICATE_PAYMENT_POLICY, TRIAL_CONVERSION_FULL_POLICY, BILLING_ACTIONS_AUTOMATIC } from "./v1-rules.js";
+// Note (24/11 12h12, Julien): the key now only leaves the server through the one-time email link → tests read it there.
 import { runOperatorCommand } from "./operator-keys.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,8 +39,19 @@ after(async () => { await fs.rm(tmp, { recursive: true, force: true }); });
 
 let seq = 0;
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
-/** A real event, with a fresh id (so the same fixture can be used as another event) and optional patches. */
+/**
+ * A real event, with a fresh id (so the same fixture can be used as another event) and optional patches.
+ * Trial subscriptions get the RECOMMENDED Stripe setting missing_payment_method = "cancel" (recette BH3: the sandbox links
+ * still had "create_invoice", which the server now refuses); rawReal() keeps the observed value.
+ */
 function real(name: string, patch: (e: any) => void = () => {}, keepId = false): any {
+  return rawReal(name, (e) => {
+    const o = e.data.object;
+    if (o.object === "subscription" && o.trial_settings?.end_behavior) o.trial_settings.end_behavior.missing_payment_method = "cancel";
+    patch(e);
+  }, keepId);
+}
+function rawReal(name: string, patch: (e: any) => void = () => {}, keepId = false): any {
   const e = clone(FIX[name]);
   assert.ok(e, `fixture ${name}`);
   if (!keepId) e.id = `${e.id}_t${++seq}`;
@@ -47,13 +59,13 @@ function real(name: string, patch: (e: any) => void = () => {}, keepId = false):
   patch(e);
   return e;
 }
-/** Real trial checkout re-pointed at a pairing and a subscription. */
-function trialCheckout(ref: string, sub: string, patch: (o: any) => void = () => {}) {
-  return real("trial_card_checkout", (e) => { e.data.object.client_reference_id = ref; e.data.object.subscription = sub; e.data.object.id = `cs_test_fixture_${seq}`; patch(e.data.object); });
+/** Real trial checkout WITHOUT card (payment_method_collection "if_required", the V1 trial shape) re-pointed at a pairing and a subscription. */
+function trialCheckout(ref: string, sub: string, patch: (o: any) => void = () => {}, base = "trial_nocard_checkout") {
+  return real(base, (e) => { e.data.object.client_reference_id = ref; e.data.object.subscription = sub; e.data.object.id = `cs_test_fixture_${seq}`; patch(e.data.object); });
 }
-/** Same real session shape, but paid now at 19 € (non-trial launch link): amount 1900, no line_items, metadata price. */
+/** Real session shape with card, but paid now at 19 € (non-trial launch link): amount 1900, no line_items, metadata price. */
 function paidLaunchCheckout(ref: string, sub: string) {
-  return trialCheckout(ref, sub, (o) => { o.amount_subtotal = 1900; o.amount_total = 1900; o.invoice = `in_fixture_${seq}`; });
+  return trialCheckout(ref, sub, (o) => { o.amount_subtotal = 1900; o.amount_total = 1900; o.invoice = `in_fixture_${seq}`; }, "trial_card_checkout");
 }
 const withSub = (name: string, sub: string, patch: (o: any) => void = () => {}) => real(name, (e) => {
   const o = e.data.object;
@@ -72,16 +84,20 @@ type SetupOpts = { launchSeatsMax?: number; fetchLineItems?: LineItemsFetcher; b
 async function setup(name: string, o: SetupOpts = {}) {
   const dataDir = path.join(tmp, name);
   await fs.mkdir(dataDir, { recursive: true });
-  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { launchSeatsMax: o.launchSeatsMax });
+  const store = new SubscriptionStore(path.join(dataDir, "subscriptions.json"), undefined, { launchSeatsMax: o.launchSeatsMax, keyDeliveryTtlMs: 24 * 3600e3 });
+  const deliveries: PendingKeyDelivery[] = [];
+  const keyDelivery = { deliver: (d: PendingKeyDelivery) => { deliveries.push(d); }, setPublicBaseUrl: () => {}, resume: async () => {} } as any;
   const witness = new HostedWitness({ dataDir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const logs: Record<string, any>[] = [];
   const alerts: string[] = [];
   const srv = await startRemoteServer({
     store, witness, dataDir, port: 0, billing: paymentLinkBilling(LINK), stripeWebhookSecret: SECRET, billingTestMode: true,
     billingLog: (l) => logs.push(l), stripePriceTable: TABLE, onOperatorAlert: (m) => alerts.push(m),
-    fetchLineItems: o.fetchLineItems, billingActions: o.billingActions, billingActionsAutomatic: o.billingActionsAutomatic,
+    fetchLineItems: o.fetchLineItems, billingActions: o.billingActions, billingActionsAutomatic: o.billingActionsAutomatic, keyDelivery,
   });
-  return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, alerts, dataDir };
+  /** Key of the n-th minted subscription, read through its one-time email link (the only delivery channel). */
+  const keyOf = async (n = deliveries.length - 1) => { const r = await store.revealDeliveredKey(deliveries[n].token); assert.ok(r.ok, JSON.stringify(r)); return r.api_key; };
+  return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, alerts, dataDir, deliveries, keyOf };
 }
 async function pairing(store: SubscriptionStore, plan_id: string) {
   const { pairing_code } = await store.createPairing({ plan_id, lang: "fr", consent: { quote: "Oui", at: new Date().toISOString() } });
@@ -106,8 +122,8 @@ test("fixtures: the real trial checkout has amount 0, payment_status paid, no li
   assert.doesNotMatch(raw, /sk_(test|live)_[A-Za-z0-9]|whsec_[A-Za-z0-9]|rk_(test|live)_|xvc_[A-Za-z0-9]|@example\.com/);
 });
 
-test("1) real trial checkouts (with and without card): accepted on the metadata price, key minted as trialing, no seat; real J+14 invoice.paid 19 € then takes the seat", async () => {
-  const { store, srv, hook } = await setup("trial-real");
+test("1) real trial checkouts: without card (+ end_behavior cancel) accepted on the metadata price, key minted as trialing, no seat; real J+14 invoice.paid 19 € then takes the seat; WITH card refused (BH3 guard)", async () => {
+  const { store, srv, hook, deliveries } = await setup("trial-real");
   try {
     const p = await pairing(store, "launch");
     const sub = FIX.trial_card_checkout.data.object.subscription as string;
@@ -120,16 +136,18 @@ test("1) real trial checkouts (with and without card): accepted on the metadata 
     const s = await store.getSubscription({ pairing_code: p.code });
     assert.ok(!("code" in s), JSON.stringify(s));
     assert.equal(s.status, "trialing");
-    assert.ok(s.api_key);
+    assert.equal(deliveries.length, 1, "key minted, sent by email link only");
     assert.equal((await store.launchSeats()).held, 0, "a trial takes no seat");
     // End of trial (real events): invoice.paid 1900 arrives BEFORE subscription.updated active.
     await post(hook, real("trial_card_invoice_paid_1900"));
     await post(hook, real("trial_card_sub_active"));
     assert.equal((await store.launchSeats()).held, 1);
-    // Without card (T2): same shape, accepted too.
+    // With card (real T1 session, payment_method_collection "always"): refused since recette phase 2 bis (BH3).
     const p2 = await pairing(store, "launch");
-    const r2 = await post(hook, real("trial_nocard_checkout", (e) => { e.data.object.client_reference_id = p2.ref; }));
-    assert.equal(r2.json.ok, true, JSON.stringify(r2.json));
+    const r2 = await post(hook, rawReal("trial_card_checkout", (e) => { e.data.object.client_reference_id = p2.ref; }));
+    assert.equal(r2.json.rejected, true, JSON.stringify(r2.json));
+    assert.equal(r2.json.reason, "trial_guard");
+    assert.equal(deliveries.length, 1, "no key for the card trial");
   } finally { await srv.close(); }
 });
 
@@ -178,11 +196,12 @@ test("1) trial checkout without metadata: 503 (Stripe retries) until customer.su
   } finally { await x.srv.close(); }
 });
 
-test("2) paid while the launch seats are full: no key, get_subscription says LAUNCH_SEATS_FULL (not NOT_PAID_YET), operator action queued per FULL_SEATS_POLICY, nothing automatic", async () => {
-  assert.equal(FULL_SEATS_POLICY, "refund_and_cancel");
+test("2) paid while the launch seats are full: no key, get_subscription says LAUNCH_SEATS_FULL (not NOT_PAID_YET), URGENT human review queued (FULL_SEATS_POLICY, Julien 24/11), nothing automatic", async () => {
+  assert.equal(FULL_SEATS_POLICY, "human_review");
   assert.equal(BILLING_ACTIONS_AUTOMATIC, false);
   const executed: unknown[] = [];
-  const actions: BillingActions = { async refundAndCancel(a) { executed.push(a); }, async requestPlanSwitch(a) { executed.push(a); } };
+  const push = async (a: unknown) => { executed.push(a); };
+  const actions: BillingActions = { stopFutureCharges: push, refundAndCancel: push, endTrialWithoutCharge: push, switchToEssentielWithConsent: push, async setLaunchPaymentLinkActive(a) { executed.push({ link: true, kind: a.kind }); } };
   const { store, srv, hook, alerts, logs } = await setup("full-paid", { launchSeatsMax: 1, billingActions: actions });
   try {
     const w = await pairing(store, "launch");
@@ -198,14 +217,15 @@ test("2) paid while the launch seats are full: no key, get_subscription says LAU
     assert.doesNotMatch(String(s.next_action), /finish checkout|wait/i);
     const viaTool = await tool(srv.url, "get_subscription", { pairing_code: l.code });
     assert.equal(viaTool.code, "LAUNCH_SEATS_FULL");
-    const pending = await store.operatorActions();
+    const pending = (await store.operatorActions()).filter((a) => a.subscription);
     assert.equal(pending.length, 1);
-    assert.deepEqual({ kind: pending[0].kind, reason: pending[0].reason, subscription: pending[0].subscription, status: pending[0].status }, { kind: "refund_and_cancel", reason: "launch_seats_full", subscription: "sub_full_loser", status: "pending" });
+    assert.deepEqual({ kind: pending[0].kind, reason: pending[0].reason, subscription: pending[0].subscription, status: pending[0].status }, { kind: "human_review_paid_without_seat", reason: "launch_seats_full", subscription: "sub_full_loser", status: "pending" });
     assert.equal(executed.length, 0, "default: never automatic");
     assert.ok(alerts.some((a) => /launch_seats_full/.test(a) && /sub_full_loser/.test(a)));
     assert.doesNotMatch(JSON.stringify(logs) + alerts.join(""), /@|xvc_/);
   } finally { await srv.close(); }
-  // Same, with automatic actions switched on by the caller (tests only): the mock executor is called once.
+  // With automatic actions switched on by the caller (tests only): money / plan actions are STILL never executed
+  // (human review); only the launch Payment Link toggle may be, once.
   const auto = await setup("full-paid-auto", { launchSeatsMax: 1, billingActions: actions, billingActionsAutomatic: true });
   try {
     const w = await pairing(auto.store, "launch");
@@ -214,9 +234,9 @@ test("2) paid while the launch seats are full: no key, get_subscription says LAU
     const e = paidLaunchCheckout(l.ref, "sub_auto_l");
     await post(auto.hook, e);
     await post(auto.hook, e); // replay: no second action
-    assert.equal(executed.length, 1);
-    assert.equal((executed[0] as { subscription: string }).subscription, "sub_auto_l");
-    assert.equal((await auto.store.operatorActions())[0].status, "executed");
+    assert.deepEqual(executed, [{ link: true, kind: "deactivate_launch_payment_link" }]);
+    const review = (await auto.store.operatorActions()).find((a) => a.subscription === "sub_auto_l")!;
+    assert.equal(review.status, "pending");
   } finally { await auto.srv.close(); }
 });
 
@@ -231,7 +251,7 @@ test("3) same payment link paid twice: second subscription detected, operator al
     assert.equal(r.status, 200);
     assert.equal(r.json.duplicate_payment, true, JSON.stringify(r.json));
     await post(hook, second);
-    const acts = await store.operatorActions();
+    const acts = (await store.operatorActions()).filter((a) => a.subscription);
     assert.equal(acts.length, 1);
     assert.deepEqual({ kind: acts[0].kind, reason: acts[0].reason, subscription: acts[0].subscription }, { kind: "refund_and_cancel", reason: "duplicate_payment", subscription: "sub_second" });
     assert.ok(alerts.some((a) => /duplicate_payment/.test(a) && /sub_second/.test(a)));
@@ -244,28 +264,29 @@ test("3) same payment link paid twice: second subscription detected, operator al
   } finally { await srv.close(); }
 });
 
-test("4) trial → paid with seats full (real H4 events): no seat, conversion flagged, action queued per TRIAL_CONVERSION_FULL_POLICY, get_subscription tells it", async () => {
-  assert.equal(TRIAL_CONVERSION_FULL_POLICY, "switch_to_essentiel_with_consent");
-  const { store, srv, hook, alerts } = await setup("trial-full-real", { launchSeatsMax: 1 });
+test("4) trial → paid with seats full (real H4 events, no J-3 event sent): no seat, conversion flagged, URGENT human review (Julien 24/11), get_subscription tells it", async () => {
+  assert.equal(TRIAL_CONVERSION_FULL_POLICY, "offer_essentiel_with_consent_else_end_without_charge");
+  const { store, srv, hook, alerts, keyOf } = await setup("trial-full-real", { launchSeatsMax: 1 });
   try {
     const sub = FIX.h4_sub_created.data.object.id as string;
     const p = await pairing(store, "launch");
     await post(hook, real("h4_invoice_0"));
-    await post(hook, real("h4_sub_created"));
+    await post(hook, real("h4_sub_created")); // (with the recommended end_behavior; H4 = "a payment still went through")
     assert.equal((await post(hook, trialCheckout(p.ref, sub))).json.ok, true);
     const s0 = await store.getSubscription({ pairing_code: p.code });
-    assert.ok(!("code" in s0) && s0.api_key);
+    assert.ok(!("code" in s0));
+    const trialKey = await keyOf(0);
     const w = await pairing(store, "launch");
     await post(hook, paidLaunchCheckout(w.ref, "sub_takes_last_seat"));
     // Real sequence of H4: active, payment failed, past_due, then invoice paid 19 €, active.
     for (const n of ["h4_sub_active", "h4_invoice_failed", "h4_sub_past_due", "h4_invoice_paid_1900", "h4_sub_active_after_payment"]) await post(hook, real(n));
     const seats = await store.launchSeats();
     assert.equal(seats.held, 1, "never more subscribers at the launch price than seats");
-    const acts = await store.operatorActions();
+    const acts = (await store.operatorActions()).filter((a) => a.subscription);
     assert.equal(acts.length, 1);
-    assert.deepEqual({ kind: acts[0].kind, reason: acts[0].reason, subscription: acts[0].subscription }, { kind: "switch_to_essentiel_with_consent", reason: "launch_seats_full_on_conversion", subscription: sub });
+    assert.deepEqual({ kind: acts[0].kind, reason: acts[0].reason, subscription: acts[0].subscription }, { kind: "human_review_paid_without_seat", reason: "launch_seats_full_on_conversion", subscription: sub });
     assert.ok(alerts.some((a) => /launch_seats_full_on_conversion/.test(a)));
-    const view = await tool(srv.url, "get_subscription", {}, s0.api_key!);
+    const view = await tool(srv.url, "get_subscription", {}, trialKey);
     assert.equal(view.launch_seat, "not_granted_seats_full");
     assert.match(String(view.next_action), /launch price/i);
   } finally { await srv.close(); }
@@ -294,13 +315,12 @@ test("5) livemode checked at the entry for EVERY event type: a live subscription
 });
 
 test("6) get_subscription on a canceled or past_due subscription never invites to timestamp; it says what is still possible", async () => {
-  const { store, srv, hook } = await setup("canceled-view");
+  const { store, srv, hook, keyOf } = await setup("canceled-view");
   try {
     const p = await pairing(store, "launch");
     const sub = "sub_canceled_view";
     await post(hook, paidLaunchCheckout(p.ref, sub));
-    const s = await store.getSubscription({ pairing_code: p.code });
-    assert.ok(!("code" in s) && s.api_key);
+    const s = { api_key: await keyOf() };
     const live = await tool(srv.url, "get_subscription", {}, s.api_key!);
     assert.match(String(live.next_action), /certify_document/);
     await post(hook, withSub("h4_sub_past_due", sub));
@@ -328,13 +348,13 @@ test("operator CLI: --billing-actions lists the queued actions (ids only), --mar
     let out = ""; let errOut = "";
     const io = { out: (s: string) => { out += s; }, err: (s: string) => { errOut += s; } };
     assert.equal(await runOperatorCommand(["--billing-actions"], store, io), 0);
-    const list = JSON.parse(out) as { id: string; status: string; subscription: string }[];
+    const list = (JSON.parse(out) as { id: string; status: string; subscription?: string }[]).filter((a) => a.subscription);
     assert.equal(list.length, 1);
     assert.equal(list[0].subscription, "sub_cli_l");
     assert.doesNotMatch(out, /@|xvc_/);
     out = "";
     assert.equal(await runOperatorCommand(["--mark-billing-action", list[0].id], store, io), 0);
-    assert.equal((await store.operatorActions())[0].status, "executed");
+    assert.equal((await store.operatorActions()).find((a) => a.id === list[0].id)!.status, "executed");
     assert.equal(await runOperatorCommand(["--mark-billing-action", "act_unknown"], store, io), 1);
   } finally { await srv.close(); }
 });

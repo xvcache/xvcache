@@ -65,14 +65,14 @@ test("paid checkout with email → ONE email with a one-time link, never the key
     const m = cap.sent[0];
     assert.equal(m.to, "avocate@cabinet.example");
     assert.match(m.subject, /usage unique/);
-    // the AI still gets the key once
+    // Julien 24/11 (option B): the AI never gets the key; the email link is the only channel
     const sub = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: pairing } }));
-    assert.match(sub.api_key, /^xvc_/);
-    assert.match(sub.next_action, /Show api_key to the human NOW, once/);
-    assert.match(sub.next_action, /emailed/);
-    const key: string = sub.api_key;
-    assert.ok(!m.text.includes(key) && !m.html.includes(key), "the key is never in the email");
-    assert.ok(!m.text.includes("xvc_") && !m.html.includes("xvc_"));
+    assert.equal(sub.api_key, null);
+    assert.doesNotMatch(JSON.stringify(sub), /xvc_[A-Za-z0-9_-]{20,}/);
+    assert.equal(sub.key_delivery.status, "sent");
+    assert.match(sub.next_action, /one-time link was sent to the payer's email/);
+    assert.doesNotMatch(sub.next_action, /Show api_key/);
+    assert.ok(!m.text.includes("xvc_") && !m.html.includes("xvc_"), "the key is never in the email");
     const link = m.text.split("\n").find((l) => l.startsWith(`${base}/key/`))!;
     assert.ok(link, "link to this server");
     assert.ok(m.html.includes(link));
@@ -84,7 +84,7 @@ test("paid checkout with email → ONE email with a one-time link, never the key
     assert.ok(raw.includes(hashSecret(token)), "token stored hashed");
     const stored = JSON.parse(raw);
     assert.equal(stored.subscriptions[0].email, "avocate@cabinet.example", "customer_details.email kept");
-    assert.ok(!raw.includes(key.slice(4)), "key not stored in clear once get_subscription consumed it");
+    assert.doesNotMatch(raw, /xvc_[A-Za-z0-9_-]{20,}/, "key never stored in clear");
     assert.ok(stored.key_deliveries[0].sent_at);
     assert.ok(!JSON.stringify(logs).includes("avocate@") && !JSON.stringify(logs).includes(token), "logs carry neither address nor token");
     // GET (e.g. a mail scanner) does not consume
@@ -94,14 +94,16 @@ test("paid checkout with email → ONE email with a one-time link, never the key
       assert.equal(g.headers.get("cache-control"), "no-store, max-age=0");
       assert.equal(g.headers.get("referrer-policy"), "no-referrer");
       const html = await g.text();
-      assert.ok(!html.includes(key), "GET never shows the key");
+      assert.doesNotMatch(html, /xvc_[A-Za-z0-9_-]{20,}/, "GET never shows the key");
       assert.match(html, /<form method="post"/);
       assert.match(html, /une seule fois/);
     }
     const p1 = await fetch(link, { method: "POST" });
     assert.equal(p1.status, 200);
     const html1 = await p1.text();
-    assert.ok(html1.includes(key), "POST shows the key");
+    const key = html1.match(/xvc_[A-Za-z0-9_-]{20,}/)?.[0] ?? "";
+    assert.ok(key, "POST shows the key");
+    assert.ok(await store.authenticate(key), "the revealed key works");
     assert.match(html1, /Sauvegardez-la maintenant/);
     const p2 = await fetch(link, { method: "POST" });
     assert.equal(p2.status, 410, "second reveal refused");
@@ -183,7 +185,7 @@ test("paid on the public link without AI pairing (website) and feature ON → ke
   } finally { await srv.close(); }
 });
 
-test("email send fails → retried, then recorded as failed (no address in logs); the AI channel still works", async () => {
+test("email send fails → retried, then recorded as failed (no address in logs); the AI is told to call resend_key_link (no key in the conversation)", async () => {
   let calls = 0;
   const { srv, hook, keyDelivery, dataDir, logs } = await setup("fail", { mailer: { async send() { calls++; throw new Error("Cloudflare Email Sending HTTP 403 (10203 email.sending.error.email.sending_disabled)"); } } });
   try {
@@ -194,7 +196,10 @@ test("email send fails → retried, then recorded as failed (no address in logs)
     const raw = JSON.parse(await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8"));
     assert.match(raw.key_deliveries[0].send_error, /10203/);
     assert.ok(!JSON.stringify(logs).includes("f@g.example"));
-    assert.match(body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: pairing } })).api_key, /^xvc_/);
+    const v = body(await ai.callTool({ name: "get_subscription", arguments: { pairing_code: pairing } }));
+    assert.equal(v.api_key, null);
+    assert.equal(v.key_delivery.status, "failed");
+    assert.match(v.next_action, /resend_key_link/);
     await ai.close();
   } finally { await srv.close(); }
 });

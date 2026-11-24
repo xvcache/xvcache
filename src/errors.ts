@@ -20,7 +20,11 @@ export type ToolErrorCode =
   | "PROOF_NOT_FOUND"
   | "PROOF_INVALID"
   | "TRIAL_EXPIRED"
-  | "LAUNCH_SEATS_FULL";
+  | "LAUNCH_SEATS_FULL"
+  | "KEY_EMAIL_UNAVAILABLE"
+  | "KEY_ALREADY_REVEALED"
+  | "RATE_LIMITED"
+  | "NOT_IN_TRIAL";
 
 export type ToolError = {
   ok: false;

@@ -159,7 +159,7 @@ test("compliant checkout against the price table issues a key and logs acceptanc
     assert.notEqual(r.json.rejected, true);
     const sub = await paidStatus(up.client, up.pairing_code);
     assert.equal(sub.status, "active");
-    assert.match(String(sub.api_key), /^xvc_/);
+    assert.ok(sub.key_hint && sub.api_key === null, "key minted, never returned to the AI (email link only, Julien 24/11)");
     assert.equal(sub.plan_id, "essentiel");
     const accept = logs.find((l) => l.event === e.id && l.price_check === "accepted");
     assert.ok(accept, `expected price_check=accepted in logs, got ${JSON.stringify(logs)}`);
@@ -177,7 +177,7 @@ test("compliant checkout against the price table issues a key and logs acceptanc
     assert.equal(r2.status, 200);
     assert.notEqual(r2.json.rejected, true);
     const sub2 = await paidStatus(up2.client, up2.pairing_code);
-    assert.match(String(sub2.api_key), /^xvc_/);
+    assert.ok(sub2.key_hint && sub2.api_key === null);
     assert.ok(logs.some((l) => l.event === e2.id && l.price_check === "accepted"));
   } finally {
     for (const c of clients) await c.close();
