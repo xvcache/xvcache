@@ -38,8 +38,18 @@ const nowS = () => Math.floor(Date.now() / 1000);
 function evt(type: string, object: Record<string, unknown>, o: { id?: string; created?: number } = {}) {
   return { id: o.id ?? `evt_v1_${++seq}`, object: "event", type, created: o.created ?? nowS(), livemode: false, data: { object } };
 }
-function checkout(ref: string | null, plan: "essentiel" | "cabinet" | "launch", o: { sub?: string; payment_status?: string; amount_total?: number; currency?: string; email?: string } = {}) {
+function checkout(ref: string | null, plan: "essentiel" | "cabinet" | "launch", o: { sub?: string; payment_status?: string; amount_total?: number; currency?: string; email?: string; trial?: boolean } = {}) {
   const pay = exampleCheckoutPayment(plan);
+  if (o.trial) {
+    // Realistic Stripe trial checkout (seen in the sandbox recette, 24/11/2026): payment_status "paid", amount 0,
+    // mode subscription, NO line_items in the webhook; the price is only in the session metadata.
+    const { line_items: _drop, ...rest } = pay as Record<string, unknown>;
+    return {
+      id: `cs_v1_${++seq}`, client_reference_id: ref, customer: `cus_v1_${seq}`, subscription: o.sub ?? `sub_v1_${seq}`,
+      mode: "subscription", payment_status: "paid", ...rest, amount_subtotal: 0, amount_total: 0,
+      total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: 0 },
+    };
+  }
   return {
     id: `cs_v1_${++seq}`, client_reference_id: ref, customer: `cus_v1_${seq}`, subscription: o.sub ?? `sub_v1_${seq}`,
     payment_status: o.payment_status ?? "paid", ...pay,
@@ -254,12 +264,12 @@ test("trial → paid: an operator trial key takes no seat; the first paid launch
   } finally { await srv.close(); }
 });
 
-test("trial → paid (Stripe-style trial): no-payment checkout and 0 € trial invoice take no seat; the first invoice actually paid does", async () => {
+test("trial → paid (Stripe-style trial, real webhook shape: 0 €, no line_items): trial checkout and 0 € trial invoice take no seat; the first invoice actually paid does", async () => {
   const { store, srv, hook } = await setup("trial-stripe");
   try {
     const p = await pairing(store, "launch");
     const sub = "sub_trial_1";
-    const r = await post(hook, evt("checkout.session.completed", checkout(p.ref, "launch", { sub, payment_status: "no_payment_required", amount_total: 0 })));
+    const r = await post(hook, evt("checkout.session.completed", checkout(p.ref, "launch", { sub, trial: true })));
     assert.equal(r.json.ok, true, JSON.stringify(r.json));
     await post(hook, subEvent(sub, "customer.subscription.updated", { status: "trialing" }));
     await post(hook, invoice(sub, { paid: true, amount: 0 }));
@@ -277,7 +287,7 @@ test("trial → paid when the 50 seats are gone: the counter stays at 50 and the
   try {
     const p = await pairing(store, "launch");
     const sub = "sub_trial_full";
-    await post(hook, evt("checkout.session.completed", checkout(p.ref, "launch", { sub, payment_status: "no_payment_required", amount_total: 0 })));
+    await post(hook, evt("checkout.session.completed", checkout(p.ref, "launch", { sub, trial: true })));
     await fillSeats(store, hook, 50);
     const r = await post(hook, invoice(sub, { paid: true, amount: 1900 }));
     assert.equal(r.status, 200);
@@ -300,7 +310,7 @@ test("currency control: EUR expected — session currency differing from the lin
     const [sub] = await fillSeats(store, hook, 1);
     const p2 = await pairing(store, "launch");
     const sub2 = "sub_usd_inv";
-    await post(hook, evt("checkout.session.completed", checkout(p2.ref, "launch", { sub: sub2, payment_status: "no_payment_required", amount_total: 0 })));
+    await post(hook, evt("checkout.session.completed", checkout(p2.ref, "launch", { sub: sub2, trial: true })));
     await post(hook, invoice(sub2, { paid: true, amount: 1900, currency: "usd" }));
     assert.equal((await store.launchSeats()).held, 1, `only ${sub} holds a seat`);
     assert.equal(normalizeStripeEvent(invoice(sub2, { paid: true, amount: 1900, currency: "USD" })).kind, "invoice_paid");

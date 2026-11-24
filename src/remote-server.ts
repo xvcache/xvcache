@@ -31,7 +31,7 @@ import { runOperatorCommand } from "./operator-keys.js";
  *   domain onboarded to Cloudflare Email Sending), XVCACHE_EMAIL_FROM_NAME, XVCACHE_EMAIL_REPLY_TO, CLOUDFLARE_ACCOUNT_ID,
  *   CLOUDFLARE_EMAIL_API_TOKEN ("Email Sending: Edit"), XVCACHE_KEY_LINK_TTL_HOURS (default 24).
  * Operator: `xvcache-remote --create-key [quota]` prints a test API key once.
- * Trial keys (see operator-keys.ts): `--create-trial-key [--days 14] [--quota 30] [--note text]`, `--revoke-key <id>`, `--list-keys`.
+ * Trial keys (see operator-keys.ts): `--create-trial-key [--days 14] [--quota 30] [--note text]`, `--revoke-key <id>`, `--list-keys`; billing actions (recette fixes 2–4): `--billing-actions`, `--mark-billing-action <act_…> [--failed text]`.
  */
 loadLocalEnv();
 const env = process.env;
@@ -124,6 +124,8 @@ const srv = await startRemoteServer({
   publicBaseUrl: env.XVCACHE_PUBLIC_URL || undefined,
   keyDelivery,
   stripePriceTable: priceTable,
+  // Recette fixes 2–4: money received without key/seat → operator alert + queued action (no Stripe key here: no executor, no line-items fetcher).
+  onOperatorAlert: operatorAlert,
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? "on" : "off"})\n`);

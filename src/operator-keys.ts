@@ -8,9 +8,13 @@ import { DEFAULT_TRIAL_DAYS, DEFAULT_TRIAL_QUOTA, type SubscriptionStore } from 
  *       status → canceled, timestamped trace in the store (operator_log); never prints the key.
  *   xvcache-remote --list-keys
  *       id, status, plan, expires_at, quota (no key, no full hash, no email).
+ *   xvcache-remote --billing-actions
+ *       money received without key / seat (recette fixes 2–4): refunds, cancellations, plan switches to do by hand.
+ *   xvcache-remote --mark-billing-action <act_…> [--failed "reason"]
+ *       after doing it in the Stripe dashboard: status → executed (or failed).
  * "One trial per organisation" stays a manual rule: --note is free text, no SIREN / organisation field (decision of Julien, 23/11/2026).
  */
-export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--list-keys"] as const;
+export const OPERATOR_COMMANDS = ["--create-trial-key", "--revoke-key", "--list-keys", "--billing-actions", "--mark-billing-action"] as const;
 
 export type OperatorIo = { out: (s: string) => void; err: (s: string) => void };
 
@@ -41,6 +45,19 @@ export async function runOperatorCommand(argv: string[], store: SubscriptionStor
       const r = await store.revokeKey(ref, opt(argv, "--reason"));
       if (!r.ok) { io.err(`revoke: ${r.error}${r.id ? ` (${r.id})` : ""}\n`); return r.error === "already_canceled" ? 0 : 1; }
       io.out(JSON.stringify({ ok: true, id: r.id, previous_status: r.previous_status, status: "canceled", revoked_at: r.revoked_at }) + "\n");
+      return 0;
+    }
+    if (cmd === "--billing-actions") {
+      io.out(JSON.stringify(await store.operatorActions(), null, 2) + "\n");
+      return 0;
+    }
+    if (cmd === "--mark-billing-action") {
+      const id = argv[1];
+      if (!id || !id.startsWith("act_")) { io.err("usage: xvcache-remote --mark-billing-action <act_…> [--failed reason]\n"); return 2; }
+      if (!(await store.operatorActions()).some((a) => a.id === id)) { io.err(`mark-billing-action: unknown ${id}\n`); return 1; }
+      const failed = opt(argv, "--failed");
+      await store.markOperatorAction(id, failed === undefined ? { ok: true } : { ok: false, error: failed });
+      io.out(JSON.stringify({ ok: true, id, status: failed === undefined ? "executed" : "failed" }) + "\n");
       return 0;
     }
     const keys = await store.listKeys();

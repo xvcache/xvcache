@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type http from "node:http";
-import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, type PendingKeyDelivery, type SubscriptionStatus, type SubscriptionStore } from "./subscriptions.js";
+import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, type OperatorAction, type PendingKeyDelivery, type SubscriptionStatus, type SubscriptionStore } from "./subscriptions.js";
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
-import { isV1SaleablePlan } from "./v1-rules.js";
+import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC } from "./v1-rules.js";
 
 /**
  * L4 — Stripe billing for the hosted server, with no Stripe SDK and no Stripe secret key on the server:
@@ -100,7 +100,7 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
-      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true };
+      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true, price_ids: itemPriceIds(o) };
     case "invoice.paid":
     case "invoice.payment_failed":
       return {
@@ -117,7 +117,27 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
   }
 }
 
+/** Price ids of a subscription object's items (`items.data[].price.id`). */
+function itemPriceIds(o: Obj): string[] | undefined {
+  const data = Array.isArray(o?.items?.data) ? o.items.data : [];
+  const ids = data.map((it: Obj) => (typeof it?.price === "string" ? it.price : it?.price?.id)).filter((x: unknown): x is string => typeof x === "string" && x.length > 0);
+  return ids.length ? ids : undefined;
+}
+
 export type WebhookLog = (line: Record<string, unknown>) => void;
+
+/**
+ * Fetches the line items of a Checkout Session (e.g. GET /v1/checkout/sessions/:id/line_items). Mockable: the hosted
+ * server does not wire one (it has no Stripe secret key by design); without it a trial checkout with no price id waits
+ * for customer.subscription.* (503, Stripe retries).
+ */
+export type LineItemsFetcher = (sessionId: string) => Promise<Obj[] | null | undefined>;
+
+/** Executor for operator actions (refund + cancel, plan switch request). Only called when billingActionsAutomatic. */
+export type BillingActions = {
+  refundAndCancel(a: OperatorAction): Promise<void>;
+  requestPlanSwitch(a: OperatorAction): Promise<void>;
+};
 
 /** HTTP handler for POST /stripe/webhook. Never logs secrets nor personal data (ids and types only). */
 export type StripeWebhookOptions = {
@@ -129,6 +149,12 @@ export type StripeWebhookOptions = {
   /** Already-loaded table, or a load result. If omitted, loaded from the env on each process start via the caller. */
   priceTable?: PriceTable | PriceTableLoad;
   stripePriceTablePath?: string;
+  fetchLineItems?: LineItemsFetcher;
+  billingActions?: BillingActions;
+  /** Default BILLING_ACTIONS_AUTOMATIC (false): actions are only queued + alerted. */
+  billingActionsAutomatic?: boolean;
+  /** Operator alert (no personal data). Default: stderr. */
+  onOperatorAlert?: (message: string) => void;
 };
 
 export function resolveWebhookPriceTable(o: { priceTable?: PriceTable | PriceTableLoad; stripePriceTablePath?: string }): PriceTableLoad {
@@ -158,6 +184,15 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
   try { evt = JSON.parse(raw.toString("utf8")); } catch { reply(400, { ok: false, error: "invalid json" }); return; }
   if (typeof evt.id !== "string" || typeof evt.type !== "string") { reply(400, { ok: false, error: "not an event" }); return; }
   const norm = normalizeStripeEvent(evt);
+  // Recette fix 5: livemode must match the price table for EVERY event type (checkout, subscriptions, invoices,
+  // disputes…), so a test event can never cancel / activate / pay a live subscription and vice versa. Limitation: without
+  // a valid table, non-checkout events are processed as before (paid checkouts are refused anyway).
+  const entryTable = resolveWebhookPriceTable(o);
+  if (entryTable.ok && (evt.livemode === true) !== entryTable.table.livemode) {
+    log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason: "livemode_mismatch", expected_livemode: entryTable.table.livemode });
+    reply(200, { ok: false, received: evt.id, rejected: true, reason: "livemode_mismatch" });
+    return;
+  }
   // Paid checkouts must match the configured price table before any key or subscription is created.
   // HTTP 200 + rejected (not 4xx): the event is understood and will never be honoured, so Stripe
   // must not retry it for days; a later retry must also not suddenly mint a key if the table changes.
@@ -165,7 +200,24 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
   if (norm.kind === "checkout_completed" && norm.paid) {
     const table = resolveWebhookPriceTable(o);
     const pairingPlan = typeof o.store.pairingPlanForCheckoutRef === "function" ? await o.store.pairingPlanForCheckoutRef(norm.ref) : undefined;
-    const check = checkPaidCheckout(evt, table, { pairingPlan });
+    const subscriptionPriceIds = norm.subscription && typeof o.store.subscriptionPriceIds === "function" ? await o.store.subscriptionPriceIds(norm.subscription) : undefined;
+    let check = checkPaidCheckout(evt, table, { pairingPlan, subscriptionPriceIds });
+    if (!check.ok && check.reason === "price_pending" && o.fetchLineItems) {
+      let lines: Obj[] | null | undefined;
+      try { lines = await o.fetchLineItems(norm.session); } catch (e) {
+        log({ ok: false, event: evt.id, type: evt.type, error: "line_items_fetch_failed", detail: (e instanceof Error ? e.message : String(e)).slice(0, 120) });
+      }
+      if (lines?.length) {
+        const withLines = { ...evt, data: { ...evt.data, object: { ...evt.data.object, line_items: { object: "list", data: lines } } } };
+        check = checkPaidCheckout(withLines, table, { pairingPlan, subscriptionPriceIds });
+      }
+    }
+    if (!check.ok && check.reason === "price_pending") {
+      // Not stored as processed: Stripe retries; customer.subscription.created (with the price) normally arrives meanwhile.
+      log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, ...priceCheckLogFields(check), retry: "stripe" });
+      reply(503, { ok: false, received: evt.id, reason: "price_pending" });
+      return;
+    }
     if (!check.ok) {
       log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, ...priceCheckLogFields(check) });
       reply(200, { ok: false, received: evt.id, rejected: true, reason: check.reason });
@@ -178,6 +230,7 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
       return;
     }
     norm.plan_id = check.plan_id;
+    if (check.trial) norm.trial = true;
   }
   let r: BillingResult;
   try {
@@ -187,6 +240,7 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     reply(500, { ok: false, error: "store error" }); // Stripe retries
     return;
   }
+  if (r.operator_action) await operatorAction(r.operator_action, evt, o, log);
   if (r.rejected) {
     // V1: no launch seat left (or non-EUR payment): no key, no subscription; listed for the operator. 200 so Stripe does not retry.
     log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, reason: r.rejected });
@@ -197,9 +251,31 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     ? { price_check: "accepted" as const, plan_id: norm.plan_id }
     : {};
   log({ ok: true, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, ...accepted, ...(r.delivery ? { key_link_email: o.onKeyDelivery ? "queued" : "disabled" } : {}) });
-  reply(200, { ok: true, received: evt.id, duplicate: r.duplicate });
+  reply(200, { ok: true, received: evt.id, duplicate: r.duplicate, ...(r.duplicate_payment ? { duplicate_payment: true } : {}) });
   // After answering Stripe: email the one-time link (never the key). Failures are logged, retried by the service.
   if (r.delivery && o.onKeyDelivery) o.onKeyDelivery(r.delivery);
+}
+
+/**
+ * Money received without a key / seat (recette fixes 2, 3, 4): alert the operator (ids only) and, only if automatic
+ * actions are explicitly enabled AND an executor is wired, run it before answering Stripe (a failure stays "failed" in
+ * the queue; Stripe still gets 200 since the event itself is recorded).
+ */
+async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptions, log: WebhookLog): Promise<void> {
+  const auto = (o.billingActionsAutomatic ?? BILLING_ACTIONS_AUTOMATIC) && !!o.billingActions;
+  const msg = `xvcache-billing operator action ${a.kind} (${a.reason}) for subscription ${a.subscription ?? "?"} customer ${a.customer ?? "?"} event ${evt.id}: ${auto ? "executing" : "pending, run it by hand (xvcache-remote --billing-actions)"}`;
+  log({ ok: false, operator_alert: true, event: evt.id, type: evt.type, action: a.id, kind: a.kind, reason: a.reason, subscription: a.subscription, status: a.status, automatic: auto });
+  try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(msg); } catch { /* alerting must not break the webhook */ }
+  if (!auto || a.status !== "pending") return;
+  try {
+    if (a.kind === "refund_and_cancel") await o.billingActions!.refundAndCancel(a);
+    else await o.billingActions!.requestPlanSwitch(a);
+    await o.store.markOperatorAction(a.id, { ok: true });
+    a.status = "executed";
+  } catch (e) {
+    await o.store.markOperatorAction(a.id, { ok: false, error: e instanceof Error ? e.message : String(e) }).catch(() => {});
+    log({ ok: false, operator_action_failed: true, action: a.id, kind: a.kind, subscription: a.subscription });
+  }
 }
 
 /** Billing through a Stripe Payment Link (no API key needed on the server). */

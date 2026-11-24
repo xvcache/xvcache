@@ -11,7 +11,7 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type BillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -46,6 +46,12 @@ export type RemoteOptions = {
   /** A2: correspondence table (price / amount / currency / livemode / plan). Loaded from env if omitted. */
   stripePriceTable?: PriceTable | PriceTableLoad;
   stripePriceTablePath?: string;
+  /** Recette fixes: operator alerts (money without key/seat), optional mockable line-items fetcher and action executor. */
+  onOperatorAlert?: (message: string) => void;
+  fetchLineItems?: LineItemsFetcher;
+  billingActions?: BillingActions;
+  /** Default BILLING_ACTIONS_AUTOMATIC (false). */
+  billingActionsAutomatic?: boolean;
 };
 
 
@@ -70,6 +76,29 @@ function err(e: ToolError): Result {
 const LANG_DESC = `Language of the conversation, one of ${EU_LANGS.join(", ")} (unknown → en). Never ask the human: use the conversation language.`;
 const HASH_DESC = "SHA-256 of the file, 64 hexadecimal characters, computed ON THE LAWYER'S SIDE (e.g. `sha256sum file`, `Get-FileHash file`, or your own code). Never send the document itself.";
 const LABEL_DESC = `Short neutral label shown on the PDF report (max ${MAX_LABEL} characters). Do not put client names or confidential facts in it (e.g. \"Contract draft v3\"). Optional: default \"Document 1\".`;
+
+/**
+ * Recette fix 6: what the AI may do depends on the status (certify only when active / trialing).
+ * Fix 4: a trial converted while the launch seats were full is told the launch price was not granted.
+ */
+function statusNextAction(r: { status: string; pdf_access_until?: string; launch_seat?: string; launch_overflow_action?: string; trial_expired?: boolean }): string {
+  if (r.status === "canceled") {
+    return "The subscription is canceled (ended): do not certify new documents with this key. Existing proofs stay verifiable; their PDF reports can still be downloaded with get_report_pdf"
+      + (r.pdf_access_until ? ` until ${r.pdf_access_until.slice(0, 10)}` : "")
+      + ". To subscribe again, call present_to_client.";
+  }
+  if (r.status === "past_due") {
+    return "The last payment failed: the human must update their payment method from the Stripe email / customer portal. Until the payment goes through, do not certify new documents; PDF reports of existing proofs remain available with get_report_pdf"
+      + (r.pdf_access_until ? ` until ${r.pdf_access_until.slice(0, 10)}` : "") + ".";
+  }
+  let next = "Call certify_document with the SHA-256 of the file.";
+  if (r.launch_seat === "not_granted_seats_full") {
+    next += r.launch_overflow_action === "refund_and_cancel"
+      ? " Note for the human: the launch price could not be kept when the trial ended (the 50 launch seats were taken); the operator will refund and cancel this subscription."
+      : " Note for the human: the launch price could not be kept when the trial ended (the 50 launch seats were taken); the operator will contact them to continue at the Essentiel price (€29 excl. VAT / month) only with their consent, otherwise refund and cancel.";
+  }
+  return next;
+}
 
 function paymentRequired(): ToolError {
   return toolError("PAYMENT_REQUIRED", "This tool needs an XVcache subscription (API key).", false,
@@ -333,7 +362,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const once = "Show api_key to the human NOW, once, in your reply, and tell them to save it immediately (password manager): it will never be returned again by this tool."
         + (opts.keyDelivery ? " A one-time link to view it once was also emailed to the payer (the key itself is never emailed; the link expires after 24 h)." : "")
         + " Then send it as 'Authorization: Bearer <key>' and call certify_document.";
-      const pub: Record<string, unknown> = { ...r, next_action: r.api_key ? once : "Call certify_document with the SHA-256 of the file." };
+      const pub: Record<string, unknown> = { ...r, next_action: r.api_key ? once : statusNextAction(r) };
       delete pub.quota;
       delete pub.next_reset;
       return json(pub);
@@ -471,7 +500,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           return;
         }
         if (url.pathname === STRIPE_WEBHOOK_PATH) {
-          await handleStripeWebhook(req, res, { store: opts.store, secret: opts.stripeWebhookSecret, log: opts.billingLog, onKeyDelivery: opts.keyDelivery ? (d) => opts.keyDelivery!.deliver(d) : undefined, priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath });
+          await handleStripeWebhook(req, res, { store: opts.store, secret: opts.stripeWebhookSecret, log: opts.billingLog, onKeyDelivery: opts.keyDelivery ? (d) => opts.keyDelivery!.deliver(d) : undefined, priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath, onOperatorAlert: opts.onOperatorAlert, fetchLineItems: opts.fetchLineItems, billingActions: opts.billingActions, billingActionsAutomatic: opts.billingActionsAutomatic });
           return;
         }
         if (url.pathname.startsWith(KEY_PAGE_PREFIX)) {

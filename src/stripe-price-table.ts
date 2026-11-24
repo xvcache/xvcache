@@ -50,13 +50,17 @@ export type PriceCheckReason =
   | "plan_mismatch"
   | "ambiguous_line_items"
   | "ambiguous_amount"
-  | "plan_not_on_sale";
+  | "plan_not_on_sale"
+  /** Trial checkout (0 €, no line_items) without any price id yet: wait for customer.subscription.* (Stripe retries). */
+  | "price_pending"
+  /** The session's price (metadata / line) is not the price of its Stripe subscription items. */
+  | "price_mismatch_subscription";
 
 export type PriceTableLoad =
   | { ok: true; table: PriceTable; source: string }
   | { ok: false; reason: "price_table_missing" | "price_table_empty" | "price_table_invalid"; message: string; source?: string };
 
-export type PriceCheckOk = { ok: true; plan_id: string; price_id?: string; lookup_key?: string; amount: number; currency: string };
+export type PriceCheckOk = { ok: true; plan_id: string; price_id?: string; lookup_key?: string; amount: number; currency: string; /** Stripe trial checkout: 0 € now, price of the plan from metadata / subscription items. */ trial?: boolean };
 export type PriceCheckFail = { ok: false; reason: PriceCheckReason; price_id?: string; lookup_key?: string; amount?: number; currency?: string; expected_plan?: string; pairing_plan?: string; metadata_plan?: string };
 export type PriceCheck = PriceCheckOk | PriceCheckFail;
 
@@ -258,7 +262,7 @@ function compareMoney(entry: PriceTableEntry, amount: number | undefined, curren
  * so the table must list the charged total in that case; two plans with the
  * same amount and currency cannot be distinguished without a price id).
  */
-export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPlan?: string } = {}): PriceCheck {
+export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPlan?: string; /** price ids of the session's subscription, from customer.subscription.* already received */ subscriptionPriceIds?: string[] } = {}): PriceCheck {
   if (!load.ok) return { ok: false, reason: load.reason };
   const table = load.table;
   const livemode = evt.livemode === true;
@@ -274,6 +278,40 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
   const currency = typeof session.currency === "string" ? session.currency.trim().toLowerCase() : undefined;
 
   const lines = asLines(session);
+  const subPrices = o.subscriptionPriceIds?.filter((x) => typeof x === "string" && x) ?? [];
+  const planChecks = (entry: PriceTableEntry, amount: number | undefined, curr: string | undefined): PriceCheckFail | undefined => {
+    if (subPrices.length && entry.price_id && !subPrices.includes(entry.price_id)) {
+      return { ok: false, reason: "price_mismatch_subscription", price_id: entry.price_id, lookup_key: entry.lookup_key, amount, currency: curr, expected_plan: entry.plan_id };
+    }
+    if ((o.pairingPlan && o.pairingPlan !== entry.plan_id) || (metadataPlan && metadataPlan !== entry.plan_id)) {
+      return { ok: false, reason: "plan_mismatch", price_id: entry.price_id, lookup_key: entry.lookup_key, amount, currency: curr, expected_plan: entry.plan_id, pairing_plan: o.pairingPlan, metadata_plan: metadataPlan };
+    }
+    return undefined;
+  };
+
+  // Sandbox recette 24/11/2026: a Stripe trial checkout is `paid` at 0 € (amount_subtotal 0, no discount) and carries
+  // NO line_items. The plan comes from the price id (session metadata, fetched line, or subscription items) and only
+  // the currency can be checked; the plan amount is checked on the first real invoice.
+  const subId = typeof session.subscription === "string" ? session.subscription : (session.subscription && typeof session.subscription.id === "string" ? session.subscription.id : undefined);
+  const discount = Number(session.total_details?.amount_discount ?? 0);
+  const isTrial = amountTotal === 0 && session.amount_subtotal === 0 && session.mode === "subscription" && !!subId && !(discount > 0);
+  if (isTrial) {
+    if (lines && lines.length > 1) return { ok: false, reason: "ambiguous_line_items", amount: 0, currency };
+    let tPrice = lines?.length === 1 ? linePriceId(lines[0]) ?? metaPrice : metaPrice;
+    const tLookup = lines?.length === 1 ? lineLookup(lines[0]) ?? metaLookup : metaLookup;
+    if (!tPrice && !tLookup) {
+      if (subPrices.length > 1) return { ok: false, reason: "ambiguous_line_items", amount: 0, currency };
+      if (!subPrices.length) return { ok: false, reason: "price_pending", amount: 0, currency };
+      tPrice = subPrices[0];
+    }
+    const e = findEntry(table, tPrice, tLookup);
+    if (!e) return { ok: false, reason: "unknown_price", price_id: tPrice, lookup_key: tLookup, amount: 0, currency };
+    if (!currency || currency !== e.currency) return { ok: false, reason: "currency_mismatch", price_id: e.price_id, lookup_key: e.lookup_key, amount: 0, currency, expected_plan: e.plan_id };
+    const bad = planChecks(e, 0, currency);
+    if (bad) return bad;
+    return { ok: true, plan_id: e.plan_id, price_id: e.price_id, lookup_key: e.lookup_key, amount: 0, currency, trial: true };
+  }
+
   let entry: PriceTableEntry | undefined;
   let amount: number | undefined;
   let curr: string | undefined;
@@ -327,19 +365,15 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
   }
 
   if (!entry) return { ok: false, reason: "unknown_price", price_id, lookup_key, amount, currency: curr };
-  if (o.pairingPlan && o.pairingPlan !== entry.plan_id) {
-    return { ok: false, reason: "plan_mismatch", price_id: entry.price_id, lookup_key: entry.lookup_key, amount, currency: curr, expected_plan: entry.plan_id, pairing_plan: o.pairingPlan, metadata_plan: metadataPlan };
-  }
-  if (metadataPlan && metadataPlan !== entry.plan_id) {
-    return { ok: false, reason: "plan_mismatch", price_id: entry.price_id, lookup_key: entry.lookup_key, amount, currency: curr, expected_plan: entry.plan_id, pairing_plan: o.pairingPlan, metadata_plan: metadataPlan };
-  }
+  const bad = planChecks(entry, amount, curr);
+  if (bad) return bad;
   return { ok: true, plan_id: entry.plan_id, price_id: entry.price_id, lookup_key: entry.lookup_key, amount: amount ?? entry.amount, currency: curr ?? entry.currency };
 }
 
 /** Safe log fields (ids, amounts, reasons — no email, name, or secret). */
 export function priceCheckLogFields(check: PriceCheck): Record<string, unknown> {
   if (check.ok) {
-    return { price_check: "accepted", plan_id: check.plan_id, price_id: check.price_id, lookup_key: check.lookup_key, amount: check.amount, currency: check.currency };
+    return { price_check: "accepted", plan_id: check.plan_id, price_id: check.price_id, lookup_key: check.lookup_key, amount: check.amount, currency: check.currency, ...(check.trial ? { trial: true } : {}) };
   }
   const out: Record<string, unknown> = { price_check: "rejected", reason: check.reason };
   for (const k of ["price_id", "lookup_key", "amount", "currency", "expected_plan", "pairing_plan", "metadata_plan"] as const) {

@@ -88,3 +88,22 @@ export function trialOffer(lang: string, live: boolean = TRIAL_LIVE): null | Rec
     details: t.details,
   };
 }
+
+/**
+ * Sandbox recette 24/11/2026 — what to do with money received WITHOUT a launch seat. The server never calls Stripe
+ * itself by default: it records an operator action (pending) and raises an operator alert.
+ * - "refund_and_cancel": refund the payment and cancel the Stripe subscription.
+ * - "switch_to_essentiel_with_consent": ask the customer's consent to move to Essentiel 29 € HT/month (otherwise cancel).
+ */
+export type PaidWithoutSeatAction = "refund_and_cancel" | "switch_to_essentiel_with_consent";
+/** Paid launch checkout while the 50 seats are taken (no key issued). OPEN QUESTION 3 for Julien. */
+export const FULL_SEATS_POLICY: PaidWithoutSeatAction = "refund_and_cancel";
+/** The same payment link (same pairing) paid a second time: second Stripe subscription, no key. */
+export const DUPLICATE_PAYMENT_POLICY: "refund_and_cancel" = "refund_and_cancel";
+/** A trial turning paid while the 50 seats are taken (key kept, no seat). OPEN QUESTION 4 for Julien. */
+export const TRIAL_CONVERSION_FULL_POLICY: PaidWithoutSeatAction = "switch_to_essentiel_with_consent";
+/**
+ * false = actions are only queued for the operator (xvcache-remote --billing-actions) and alerted; nothing is executed.
+ * Switching to true also needs an executor wired with a Stripe key, which the hosted server deliberately does not have.
+ */
+export const BILLING_ACTIONS_AUTOMATIC = false;
