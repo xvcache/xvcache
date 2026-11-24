@@ -3,6 +3,7 @@ import type http from "node:http";
 import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, type PendingKeyDelivery, type SubscriptionStatus, type SubscriptionStore } from "./subscriptions.js";
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
+import { isV1SaleablePlan } from "./v1-rules.js";
 
 /**
  * L4 — Stripe billing for the hosted server, with no Stripe SDK and no Stripe secret key on the server:
@@ -63,6 +64,8 @@ export function signStripePayload(raw: string, secret: string, t = Math.floor(Da
 }
 
 type Obj = Record<string, any>;
+const intOf = (v: unknown): number | undefined => (Number.isInteger(v) ? (v as number) : undefined);
+const currencyOf = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim().toLowerCase() : undefined);
 const idOf = (v: unknown): string | undefined => (typeof v === "string" ? v : v && typeof v === "object" && typeof (v as Obj).id === "string" ? (v as Obj).id : undefined);
 
 export function mapStripeStatus(s: string): SubscriptionStatus {
@@ -89,17 +92,23 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         paid: o.payment_status === "paid" || o.payment_status === "no_payment_required",
         email: typeof o.customer_details?.email === "string" ? o.customer_details.email : typeof o.customer_email === "string" ? o.customer_email : undefined,
         locale: typeof o.locale === "string" ? o.locale : undefined,
+        // V1: money actually collected now (a trial checkout is "no_payment_required" with amount_total 0).
+        first_payment: o.payment_status === "paid" && (intOf(o.amount_total) ?? 0) > 0,
+        amount_total: intOf(o.amount_total),
+        currency: currencyOf(o.currency),
       };
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
-      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")) };
+      return { id, created, kind: "subscription_status", subscription: String(o.id ?? ""), customer: idOf(o.customer), status: evt.type === "customer.subscription.deleted" ? "canceled" : mapStripeStatus(String(o.status ?? "")), cancel_at_period_end: o.cancel_at_period_end === true };
     case "invoice.paid":
     case "invoice.payment_failed":
       return {
         id, created, kind: evt.type === "invoice.paid" ? "invoice_paid" : "invoice_failed",
         subscription: idOf(o.subscription) ?? idOf(o.parent?.subscription_details?.subscription),
         customer: idOf(o.customer),
+        amount_paid: intOf(o.amount_paid),
+        currency: currencyOf(o.currency),
       };
     case "charge.dispute.created":
       return { id, created, kind: "dispute", charge: idOf(o.charge), customer: idOf(o.customer) ?? idOf(o.charge?.customer) };
@@ -162,6 +171,12 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
       reply(200, { ok: false, received: evt.id, rejected: true, reason: check.reason });
       return;
     }
+    // V1: Cabinet (59 €) is planned but not sold. A paid Cabinet checkout is refused like a non-conforming price.
+    if (!isV1SaleablePlan(check.plan_id)) {
+      log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason: "plan_not_on_sale", plan_id: check.plan_id });
+      reply(200, { ok: false, received: evt.id, rejected: true, reason: "plan_not_on_sale" });
+      return;
+    }
     norm.plan_id = check.plan_id;
   }
   let r: BillingResult;
@@ -170,6 +185,12 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
   } catch (e) {
     log({ ok: false, event: evt.id, type: evt.type, error: e instanceof Error ? e.message : String(e) });
     reply(500, { ok: false, error: "store error" }); // Stripe retries
+    return;
+  }
+  if (r.rejected) {
+    // V1: no launch seat left (or non-EUR payment): no key, no subscription; listed for the operator. 200 so Stripe does not retry.
+    log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, reason: r.rejected });
+    reply(200, { ok: false, received: evt.id, rejected: true, reason: r.rejected, duplicate: false });
     return;
   }
   const accepted = norm.kind === "checkout_completed" && norm.paid && r.applied.startsWith("key_minted")

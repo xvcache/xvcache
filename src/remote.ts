@@ -314,6 +314,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const r = await requestUpgradeFlow(input, {
         billing: opts.billing,
         allowTestCheckout: opts.billingTestMode === true,
+        launchSeats: () => opts.store.launchSeats(),
         pairingCode: async () => {
           const requested = (input.plan_id ?? "").trim();
           const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;

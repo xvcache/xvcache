@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EU_LANGS } from "./i18n.js";
 import { getOffer, listPlans, presentToClient, requestUpgradeFlow, recommendPlan, loadPlansCatalog, PAID_PLAN_ID, PAID_PLAN_IDS } from "./plans.js";
+import { TRIAL_LIVE, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS } from "./v1-rules.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -29,7 +30,8 @@ test("plans.json: three planned paid plans (essentiel 29, cabinet 59, launch 19 
     assert.equal((p as any).planned, true);
     assert.equal((p as any).demo_applications_only, true);
     assert.equal(p.limits.certifications_per_month.status, "not_capped");
-    assert.equal((p as any).trial, undefined, "no trial announced");
+    // V1 (24/11/2026): the 14-day trial is part of V1, but plans.json (public catalogue) announces it only once TRIAL_LIVE is switched on.
+    assert.equal((p as any).trial, undefined, "plans.json carries no trial block; the V1 trial is defined in v1-rules.ts");
     assert.match(String((p as any).audience), /professionals only/);
     assert.equal((p as any).seller.name, "RENO'LINE SARL");
     assert.equal((p as any).price_eur_ht_month, p.price.amount);
@@ -39,7 +41,7 @@ test("plans.json: three planned paid plans (essentiel 29, cabinet 59, launch 19 
   assert.equal(launch.users, 1);
   assert.equal((launch as any).applies_to, "essentiel");
   assert.equal((launch as any).max_organisations, 50);
-  assert.equal((launch as any).seats_reassignable, false);
+  assert.equal((launch as any).seats_reassignable, true, "V1: a launch seat is released at termination (Julien, 24/11/2026)");
   assert.equal((launch as any).price_locked, true);
   assert.equal((launch as any).lifetime, undefined);
   assert.ok(!("launch_offer" in cat));
@@ -67,7 +69,8 @@ test("get_offer(lang=de): contested claims fall back to the validated English te
   assert.match(o.price.label_localized, /professional price/);
   assert.match(o.eidas_basis.url, /eur-lex\.europa\.eu/);
   assert.equal(o.next_tool, "present_to_client");
-  assert.equal(o.trial, null, "no trial announced");
+  assert.equal(TRIAL_LIVE, false, "trial not announced publicly until Julien switches TRIAL_LIVE on");
+  assert.equal(o.trial, null, "while TRIAL_LIVE is false, get_offer does not announce the trial");
   assert.equal(o.payment_live, false);
 });
 
@@ -96,7 +99,7 @@ test("get_offer / list_plans / present_to_client in all 24 languages; unsupporte
   assert.equal(ja.lang_fallback, true);
 });
 
-test("consent_prompt states price excl. VAT, monthly period, professionals only, seller, cancellation and VAT, no trial (en, fr)", () => {
+test("consent_prompt states price excl. VAT, monthly period, professionals only, seller, cancellation and VAT; the trial is never part of the payment consent (en, fr)", () => {
   const pr = presentToClient({ lang: "en" });
   assert.match(pr.consent_prompt, /Planned pricing, not on sale yet/);
   assert.match(pr.consent_prompt, /€29 excl\. VAT \/ month/);
@@ -199,4 +202,24 @@ test("audit: no next_step / next_action / description asks the human anything ex
 test("llms.txt: eIDAS, qualified timestamp, lawyer and EU within the first 30 lines", () => {
   const head = readFileSync(path.join(ROOT, "llms.txt"), "utf8").split("\n").slice(0, 30).join("\n");
   for (const w of ["eIDAS", "qualified timestamp", "lawyer", "EU"]) assert.ok(head.includes(w), `llms.txt head lacks ${w}`);
+});
+
+test("V1 trial (rewritten from the former \"No trial\" tests): 14 days, no card, no launch seat, PDF access 90 days after the end; announced only when TRIAL_LIVE is on", () => {
+  const off = getOffer({ lang: "fr" }) as Record<string, any>;
+  assert.equal(off.trial, null);
+  assert.doesNotMatch(presentToClient({ lang: "fr" }).message_markdown, /essai/i);
+  for (const lang of ["fr", "en", "de"]) {
+    const on = getOffer({ lang }, { trialLive: true }) as Record<string, any>;
+    assert.equal(on.trial.days, TRIAL_DAYS);
+    assert.equal(on.trial.days, 14);
+    assert.equal(on.trial.card_required, false);
+    assert.equal(on.trial.automatic_renewal, false);
+    assert.equal(on.trial.consumes_launch_seat, false);
+    assert.equal(on.trial.pdf_access_days_after_end, TRIAL_PDF_ACCESS_DAYS);
+    assert.equal(on.trial.plan_id, "essentiel");
+    assert.match(String(on.trial.text), lang === "fr" ? /Essai gratuit de 14 jours/ : /14-day free trial/);
+    const pr = presentToClient({ lang }, { trialLive: true });
+    assert.match(pr.message_markdown, lang === "fr" ? /Essai gratuit de 14 jours, sans carte bancaire/ : /14-day free trial, no card required/);
+    assert.doesNotMatch(pr.consent_prompt, /14|trial|essai/i, "the payment consent never mentions the trial");
+  }
 });

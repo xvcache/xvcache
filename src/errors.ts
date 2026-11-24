@@ -19,7 +19,8 @@ export type ToolErrorCode =
   | "NOT_FOUND"
   | "PROOF_NOT_FOUND"
   | "PROOF_INVALID"
-  | "TRIAL_EXPIRED";
+  | "TRIAL_EXPIRED"
+  | "LAUNCH_SEATS_FULL";
 
 export type ToolError = {
   ok: false;

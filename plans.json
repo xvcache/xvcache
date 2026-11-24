@@ -227,7 +227,7 @@
       "demo_applications_only": true,
       "applies_to": "essentiel",
       "max_organisations": 50,
-      "seats_reassignable": false,
+      "seats_reassignable": true,
       "price_locked": true,
       "conditions_url": "https://xvcache.com/terms/#b4-bis",
       "price_eur_ht_month": 19

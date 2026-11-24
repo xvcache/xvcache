@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { SubscriptionStore } from "./subscriptions.js";
+import { EXPECTED_CURRENCY, V1_PLAN_PRICES } from "./v1-rules.js";
 
 /**
  * A2 — correspondence table used by the Stripe webhook to check that a paid
@@ -48,7 +49,8 @@ export type PriceCheckReason =
   | "livemode_mismatch"
   | "plan_mismatch"
   | "ambiguous_line_items"
-  | "ambiguous_amount";
+  | "ambiguous_amount"
+  | "plan_not_on_sale";
 
 export type PriceTableLoad =
   | { ok: true; table: PriceTable; source: string }
@@ -172,6 +174,10 @@ export function validateStripePriceTable(v: unknown, source = "option"): PriceTa
     if (!price_id && !lookup_key) return { ok: false, reason: "price_table_invalid", message: `entries[${i}] needs price_id or lookup_key`, source };
     if (!Number.isInteger(amount) || (amount as number) < 0) return { ok: false, reason: "price_table_invalid", message: `entries[${i}].amount must be a non-negative integer (minor units)`, source };
     if (!/^[a-z]{3}$/.test(currency)) return { ok: false, reason: "price_table_invalid", message: `entries[${i}].currency must be a 3-letter code`, source };
+    // V1: EUR only, and the V1 grid (Essentiel 2900, launch 1900) cannot be mistyped in the table.
+    if (currency !== EXPECTED_CURRENCY) return { ok: false, reason: "price_table_invalid", message: `entries[${i}].currency must be ${EXPECTED_CURRENCY}`, source };
+    const v1 = V1_PLAN_PRICES[plan_id];
+    if (v1 && amount !== v1.amount) return { ok: false, reason: "price_table_invalid", message: `entries[${i}].amount must be ${v1.amount} for plan ${plan_id} (V1 grid)`, source };
     if (price_id) {
       if (priceIds.has(price_id)) return { ok: false, reason: "price_table_invalid", message: `duplicate price_id ${price_id}`, source };
       priceIds.add(price_id);
@@ -284,6 +290,10 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
     lookup_key = lineLookup(line) ?? metaLookup;
     amount = lineAmount(line) ?? amountTotal;
     curr = lineCurrency(line) ?? currency;
+    // S1.e: the session currency must agree with the line currency (no silent precedence of the line).
+    if (currency && curr && currency !== curr) {
+      return { ok: false, reason: "currency_mismatch", price_id, lookup_key, amount, currency };
+    }
     entry = findEntry(table, price_id, lookup_key);
     if (!entry) return { ok: false, reason: "unknown_price", price_id, lookup_key, amount, currency: curr };
     const money = compareMoney(entry, amount, curr);

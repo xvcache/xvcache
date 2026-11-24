@@ -191,7 +191,8 @@ test("unknown price, wrong amount, wrong currency, unexpected livemode, inconsis
     { name: "wrong amount", reason: "amount_mismatch", session: { amount: 9999 } },
     { name: "wrong currency", reason: "currency_mismatch", session: { currency: "usd" } },
     { name: "unexpected livemode", reason: "livemode_mismatch", livemode: true },
-    { name: "inconsistent plan", reason: "plan_mismatch", plan_id: "cabinet" },
+    // V1: Cabinet is not sold (request_upgrade refuses it), so the pairing/price mismatch is checked with launch.
+    { name: "inconsistent plan", reason: "plan_mismatch", plan_id: "launch" },
     {
       name: "ambiguous line items",
       reason: "ambiguous_line_items",

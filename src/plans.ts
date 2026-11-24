@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS } from "./v1-rules.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -149,7 +150,7 @@ function priceBlock(lang: Lang, o: Record<string, string | string[]>): Record<st
  * get_offer: short pitch centred on EU law (eIDAS art. 41), price, limits, next step.
  * Unsupported lang → English, never an error.
  */
-export function getOffer(input: { lang?: string } = {}): Record<string, unknown> {
+export function getOffer(input: { lang?: string } = {}, flags: { trialLive?: boolean } = {}): Record<string, unknown> {
   const catalog = loadPlansCatalog();
   const current = catalog.plans.find((p) => p.id === catalog.current_tier_id) ?? catalog.plans[0];
   const { lang, fallback, o } = offerStrings(input.lang);
@@ -163,7 +164,8 @@ export function getOffer(input: { lang?: string } = {}): Record<string, unknown>
     includes: o.includes,
     legal_limits: o.legal_limits,
     eidas_basis: { regulation: "Regulation (EU) No 910/2014 (eIDAS)", article: "Art. 41", url: EIDAS_ART41_URL, trusted_list: EU_TRUST_LIST_URL },
-    trial: p.trial ? { days: p.trial.days, card_required: p.trial.card_required, status: p.trial.status, text: o.trial } : null,
+    // V1 (24/11/2026): the 14-day trial is defined in v1-rules.ts and announced only once TRIAL_LIVE is on.
+    trial: trialOffer(lang, flags.trialLive ?? TRIAL_LIVE) ?? (p.trial ? { days: p.trial.days, card_required: p.trial.card_required, status: p.trial.status, text: o.trial } : null),
     next_tool: "present_to_client",
     tool_order: ["get_offer", "present_to_client", "request_upgrade", "get_subscription", "certify_document", "verify_document"],
     payment_live: catalog.payment_live,
@@ -219,7 +221,7 @@ export function priceDisplayForMessage(priceDisplay: string): string {
 }
 
 /** present_to_client: text ready to show to the lawyer (< 180 words) and the exact consent sentence. */
-export function presentToClient(input: PresentInput = {}): Presentation {
+export function presentToClient(input: PresentInput = {}, flags: { trialLive?: boolean } = {}): Presentation {
   const { lang, fallback, o } = offerStrings(input.lang);
   const p = paidPlan();
   const ctx = contextLine(o, input.context);
@@ -234,6 +236,8 @@ export function presentToClient(input: PresentInput = {}): Presentation {
     "",
     fill(String(o.present_price), { price: priceDisplayForMessage(String(o.price_display)), label: String(o.price_label), trial: String(o.trial ?? "") }),
   ];
+  const trial = trialOffer(lang, flags.trialLive ?? TRIAL_LIVE);
+  if (trial) lines.push("", String(trial.text));
   return {
     lang,
     lang_fallback: fallback,
@@ -262,14 +266,20 @@ export const DISABLED_BILLING: Billing = {
 export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: boolean; consent_quote?: string; email?: string };
 
 /** request_upgrade: refuses without explicit consent; never charges; returns a Checkout URL from the billing provider. */
-export async function requestUpgradeFlow(input: UpgradeInput, deps: { billing?: Billing; pairingCode?: () => string | Promise<string>; allowTestCheckout?: boolean } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
+export async function requestUpgradeFlow(input: UpgradeInput, deps: {
+  billing?: Billing; pairingCode?: () => string | Promise<string>; allowTestCheckout?: boolean;
+  /** V1: launch seats left (hosted store). When none is left, launch is refused before any payment link. */
+  launchSeats?: () => Promise<{ max: number; held: number; available: number; overflow?: number }>;
+} = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
   const pres = presentToClient({ lang: input.lang });
   const plan = catalog.plans.find((p) => p.id === planId);
-  if (!plan || !isPaidPlanId(plan.id)) {
-    return toolError("PLAN_UNKNOWN", `Plan ${planId} cannot be subscribed to. Planned paid plans: ${PAID_PLAN_IDS.join(", ")}.`, false,
-      `Call request_upgrade again with plan_id="${PAID_PLAN_ID}" (or cabinet, or launch), or omit plan_id.`, { known_plan_ids: catalog.plans.map((p) => p.id), plan_id: PAID_PLAN_ID, paid_plan_ids: [...PAID_PLAN_IDS] });
+  if (!plan || !isPaidPlanId(plan.id) || !isV1SaleablePlan(plan.id)) {
+    // V1: Cabinet (59 €) is planned but not sold.
+    const notSold = !!plan && isPaidPlanId(plan.id);
+    return toolError("PLAN_UNKNOWN", notSold ? `Plan ${planId} is a planned offer and is not sold in V1.` : `Plan ${planId} cannot be subscribed to. Planned paid plans: ${PAID_PLAN_IDS.join(", ")}.`, false,
+      `Call request_upgrade again with plan_id="${PAID_PLAN_ID}" (or launch), or omit plan_id.`, { known_plan_ids: catalog.plans.map((p) => p.id), plan_id: PAID_PLAN_ID, paid_plan_ids: [...PAID_PLAN_IDS], v1_saleable_plan_ids: [...V1_SALEABLE_PLAN_IDS] });
   }
   const quote = (input.consent_quote ?? "").trim();
   if (input.human_confirmed !== true || !quote) {
@@ -284,6 +294,14 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: { billing?: 
       { checkout_url: null, consent, payment_live: false });
   if (!billing.live) {
     return unavailable();
+  }
+  if (plan.id === LAUNCH_PLAN_ID && deps.launchSeats) {
+    const seats = await deps.launchSeats();
+    if (seats.available <= 0) {
+      return toolError("LAUNCH_SEATS_FULL", `The ${seats.max} launch-price seats are all taken.`, false,
+        `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
+        { checkout_url: null, consent, launch_seats: { max: seats.max, available: 0 }, next_tool: "present_to_client" });
+    }
   }
   const pairing_code = deps.pairingCode ? await deps.pairingCode() : undefined;
   try {

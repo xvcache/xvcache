@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
+import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, LAUNCH_SEAT_RELEASE_POLICY, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, type SeatReleasePolicy } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -46,11 +47,16 @@ export type SubscriptionRecord = {
   /** Set by --revoke-key (status → canceled). */
   revoked_at?: string;
   revoked_reason?: string;
+  /** V1: a trial converted to a paid launch subscription when the 50 seats were already taken (operator to handle). */
+  launch_overflow_at?: string;
 };
 
-/** After the end of a trial key (expiry or revocation), its PDF reports stay downloadable this long (rule of Sophie, 23/11/2026). */
-export const TRIAL_PDF_GRACE_MS = 90 * 24 * 3600 * 1000;
-export const DEFAULT_TRIAL_DAYS = 14;
+/**
+ * After the end of a trial key (expiry or revocation), its PDF reports stay downloadable this long (branch feat/cle-essai-14j).
+ * Default TRIAL_PDF_ACCESS_DAYS (90) — OPEN POINT to align with Julien; per store: option trialPdfAccessDays.
+ */
+export const TRIAL_PDF_GRACE_MS = TRIAL_PDF_ACCESS_DAYS * 24 * 3600 * 1000;
+export const DEFAULT_TRIAL_DAYS = TRIAL_DAYS;
 export const DEFAULT_TRIAL_QUOTA = 30;
 
 /** Public, non-secret id of a key: "k_" + the first 12 hex chars of its SHA-256. Never the key, never the full hash. */
@@ -171,17 +177,32 @@ type StoreFile = {
   key_deliveries?: KeyDeliveryRecord[];
   /** Timestamped trace of operator actions on keys (ids only, never a key). */
   operator_log?: OperatorLogLine[];
+  /**
+   * V1 launch seats (max LAUNCH_SEATS_MAX). holders: one entry per paying launch subscription (Stripe subscription id,
+   * or "session:<id>" without one), added at the first successful payment, removed at release. Updated inside the
+   * same serialised transaction as the event id, so the cap holds under concurrency and replays count once.
+   */
+  launch_seats?: {
+    holders: Record<string, { at: string; event_id: string; key_hash?: string }>;
+    released?: { holder: string; at: string; event_id: string }[];
+    /** Payments that could not get a seat (full) or a non-EUR payment: for the operator (refund / switch decision). */
+    overflow?: { event_id: string; holder: string; at: string; reason: "launch_seats_full" | "launch_seats_full_on_conversion" | "currency_mismatch" }[];
+  };
 };
+
+export type LaunchSeatsView = { max: number; held: number; available: number; overflow: number };
 
 /** Normalised billing event (built from a verified Stripe event by stripe-webhook.ts). */
 export type BillingEvent =
-  | { id: string; created: number; kind: "checkout_completed"; session: string; ref: string | null; customer?: string; subscription?: string; paid: boolean; email?: string; locale?: string; plan_id?: string }
-  | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus }
-  | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string }
+  | { id: string; created: number; kind: "checkout_completed"; session: string; ref: string | null; customer?: string; subscription?: string; paid: boolean; email?: string; locale?: string; plan_id?: string;
+      /** V1: true only when money was actually collected (payment_status "paid" and amount_total > 0); a trial checkout is false. */
+      first_payment?: boolean; amount_total?: number; currency?: string }
+  | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus; cancel_at_period_end?: boolean }
+  | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string; amount_paid?: number; currency?: string }
   | { id: string; created: number; kind: "dispute"; customer?: string; charge?: string }
   | { id: string; created: number; kind: "ignored"; type: string };
 
-export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery };
+export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" };
 
 export const MAX_STRIPE_EVENT_IDS = 5000;
 
@@ -257,7 +278,23 @@ export class SubscriptionStore {
    * @param o.keyDeliveryTtlMs when set (key delivery by email enabled), every key minted from a paid checkout that
    *   carries an email also gets a one-time link (see KeyDeliveryRecord). Unset = feature off (default).
    */
-  constructor(private file: string, private now: () => Date = () => new Date(), private o: { keyDeliveryTtlMs?: number } = {}) {}
+  constructor(private file: string, private now: () => Date = () => new Date(), private o: {
+    keyDeliveryTtlMs?: number;
+    /** V1 launch seats: release policy (default LAUNCH_SEAT_RELEASE_POLICY) and cap (default LAUNCH_SEATS_MAX). */
+    seatReleasePolicy?: SeatReleasePolicy;
+    launchSeatsMax?: number;
+    /** Days of PDF access after the end of a trial key (default TRIAL_PDF_ACCESS_DAYS = 90). */
+    trialPdfAccessDays?: number;
+  } = {}) {}
+
+  /** V1: launch seats taken / left (no personal data). */
+  launchSeats(): Promise<LaunchSeatsView> {
+    return this.tx((data) => {
+      const max = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
+      const held = Object.keys(data.launch_seats?.holders ?? {}).length;
+      return { max, held, available: Math.max(0, max - held), overflow: (data.launch_seats?.overflow ?? []).length };
+    }, false);
+  }
 
   private wrapKey: Buffer | null = null;
 
@@ -527,7 +564,8 @@ export class SubscriptionStore {
     if (!rec.expires_at) return false;
     const ends = [Date.parse(rec.expires_at), rec.revoked_at ? Date.parse(rec.revoked_at) : Infinity].filter(Number.isFinite);
     const end = Math.min(...ends);
-    return this.now().getTime() < end + TRIAL_PDF_GRACE_MS;
+    const graceMs = (this.o.trialPdfAccessDays ?? TRIAL_PDF_ACCESS_DAYS) * 24 * 3600 * 1000;
+    return this.now().getTime() < end + graceMs;
   }
 
   /** Operator: mint a trial key (status trialing, expires after `days`). The plain key is returned ONCE, never stored. */
@@ -747,6 +785,40 @@ export class SubscriptionStore {
         }
         return true;
       };
+      // ---- V1 launch seats (same transaction as the event id: atomic, replay-safe) ----
+      const seats = (data.launch_seats ??= { holders: {} });
+      const seatMax = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
+      const nowIso = this.now().toISOString();
+      const takeSeat = (holder: string, key_hash?: string): boolean => {
+        if (seats.holders[holder]) return true; // already counted (same payment seen through another event)
+        if (Object.keys(seats.holders).length >= seatMax) return false;
+        seats.holders[holder] = { at: nowIso, event_id: ev.id, ...(key_hash ? { key_hash } : {}) };
+        return true;
+      };
+      const releaseSeat = (holder: string): boolean => {
+        if (!seats.holders[holder]) return false;
+        delete seats.holders[holder];
+        (seats.released ??= []).push({ holder, at: nowIso, event_id: ev.id });
+        if (seats.released.length > 1000) seats.released.splice(0, seats.released.length - 1000);
+        return true;
+      };
+      const seatOverflow = (holder: string, reason: "launch_seats_full" | "launch_seats_full_on_conversion" | "currency_mismatch") => {
+        (seats.overflow ??= []).push({ event_id: ev.id, holder, at: nowIso, reason });
+      };
+      /** Checkout of a launch plan with money collected: the seat must be taken BEFORE any key is minted. */
+      const launchCheckoutRefused = (plan: string | undefined): BillingResult | null => {
+        if (ev.kind !== "checkout_completed" || plan !== LAUNCH_PLAN_ID || !ev.first_payment) return null;
+        const holder = ev.subscription ?? `session:${ev.session}`;
+        if ((ev.currency ?? "").toLowerCase() !== EXPECTED_CURRENCY) {
+          seatOverflow(holder, "currency_mismatch");
+          return { duplicate: false, applied: "currency_mismatch", rejected: "currency_mismatch" };
+        }
+        if (!takeSeat(holder)) {
+          seatOverflow(holder, "launch_seats_full");
+          return { duplicate: false, applied: "launch_seats_full", rejected: "launch_seats_full" };
+        }
+        return null;
+      };
       switch (ev.kind) {
         case "checkout_completed": {
           const p = ev.ref ? data.pairings.find((x) => checkoutRefFromCodeHash(x.code_hash) === ev.ref) : undefined;
@@ -755,6 +827,8 @@ export class SubscriptionStore {
             // Paid on the public payment link without an AI pairing (e.g. from the website): the key is minted
             // and delivered ONLY through the one-time email link.
             if (data.subscriptions.some((r) => r.stripe_subscription === ev.subscription)) return { duplicate: false, applied: "checkout_already_active" };
+            const refusedEmail = launchCheckoutRefused(ev.plan_id);
+            if (refusedEmail) return refusedEmail;
             const known = subs[ev.subscription];
             const status: SubscriptionStatus = known?.status ?? "active";
             const lang = (ev.locale ?? "").toLowerCase().startsWith("fr") ? "fr" : "en";
@@ -780,6 +854,8 @@ export class SubscriptionStore {
             if (rec) { rec.stripe_customer ??= ev.customer; rec.stripe_subscription ??= ev.subscription; }
             return { duplicate: false, applied: "checkout_already_active" };
           }
+          const refused = launchCheckoutRefused(p.plan_id);
+          if (refused) return refused;
           const api_key = newSecret("xvc_", 32);
           const rec = this.newRecord(api_key, { plan_id: p.plan_id, quota: null, status, default_lang: p.lang });
           rec.stripe_customer = ev.customer;
@@ -790,23 +866,45 @@ export class SubscriptionStore {
           p.key_hash = rec.key_hash;
           p.api_key_once = api_key;
           if (ev.subscription && !known) subs[ev.subscription] = { status, at: ev.created, customer: ev.customer };
+          if (seats.holders[ev.subscription ?? `session:${ev.session}`]) seats.holders[ev.subscription ?? `session:${ev.session}`].key_hash = rec.key_hash;
           const delivery = email && wrap ? this.newDelivery(data, api_key, rec.key_hash, email, p.lang, wrap, ev.id) : undefined;
           return { duplicate: false, applied: `key_minted:${status}`, ...(delivery ? { delivery } : {}) };
         }
         case "subscription_status": {
           const ok = setSubStatus(ev.subscription, ev.status, ev.created, ev.customer);
-          return { duplicate: false, applied: ok ? `status:${ev.status}${bySub(ev.subscription) ? "" : ":unlinked"}` : "stale_ignored" };
+          const released = (ok || ev.status === "canceled")
+            && launchSeatReleased({ status: ev.status, cancel_at_period_end: ev.cancel_at_period_end }, this.o.seatReleasePolicy ?? LAUNCH_SEAT_RELEASE_POLICY)
+            && releaseSeat(ev.subscription);
+          return { duplicate: false, applied: (ok ? `status:${ev.status}${bySub(ev.subscription) ? "" : ":unlinked"}` : "stale_ignored") + (released ? ":launch_seat_released" : "") };
         }
         case "invoice_paid":
         case "invoice_failed": {
           const status: SubscriptionStatus = ev.kind === "invoice_paid" ? "active" : "past_due";
+          // V1: first invoice actually paid (> 0) of a launch subscription (e.g. end of a Stripe trial) takes the seat.
+          // A failed payment or a 0 € trial invoice never takes one.
+          let seatNote = "";
+          if (ev.kind === "invoice_paid" && ev.subscription && (ev.amount_paid ?? 0) > 0) {
+            const rec = bySub(ev.subscription);
+            if (rec && rec.plan_id === LAUNCH_PLAN_ID && !seats.holders[ev.subscription]) {
+              if ((ev.currency ?? "").toLowerCase() !== EXPECTED_CURRENCY) {
+                seatOverflow(ev.subscription, "currency_mismatch");
+                seatNote = ":seat_not_counted_currency";
+              } else if (takeSeat(ev.subscription, rec.key_hash)) {
+                seatNote = ":launch_seat_taken";
+              } else {
+                seatOverflow(ev.subscription, "launch_seats_full_on_conversion");
+                rec.launch_overflow_at = nowIso;
+                seatNote = ":launch_seats_full";
+              }
+            }
+          }
           if (ev.subscription) {
             const cur = subs[ev.subscription];
             // A paid invoice never revives a trial into "active" before the subscription event says so,
             // and never reopens a canceled subscription.
-            if (ev.kind === "invoice_paid" && cur?.status === "trialing") return { duplicate: false, applied: "trialing_kept" };
+            if (ev.kind === "invoice_paid" && cur?.status === "trialing") return { duplicate: false, applied: "trialing_kept" + seatNote };
             const ok = setSubStatus(ev.subscription, status, ev.created, ev.customer);
-            return { duplicate: false, applied: ok ? `status:${status}` : "stale_ignored" };
+            return { duplicate: false, applied: (ok ? `status:${status}` : "stale_ignored") + seatNote };
           }
           return { duplicate: false, applied: "invoice_without_subscription" };
         }
