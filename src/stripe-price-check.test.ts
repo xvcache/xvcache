@@ -192,6 +192,12 @@ test("compliant checkout against the price table issues a key and logs acceptanc
   }
 });
 
+async function rejectedMoneyActions(dataDir: string): Promise<Record<string, unknown>[]> {
+  const raw = await fs.readFile(path.join(dataDir, "subscriptions.json"), "utf8").catch(() => "{}");
+  return ((JSON.parse(raw).operator_actions ?? []) as Record<string, unknown>[])
+    .map((a) => ({ kind: a.kind, priority: a.priority, status: a.status, rejected_reason: a.rejected_reason }));
+}
+
 test("unknown price, wrong amount, wrong currency, unexpected livemode, inconsistent plan: refuse, no key, log the reason", async () => {
   const cases: { name: string; reason: string; plan_id?: string; session?: Parameters<typeof paidSession>[1]; livemode?: boolean }[] = [
     { name: "unknown price", reason: "unknown_price", session: { price_id: "price_EXAMPLE_unknown", lookup_key: "exemple_inconnu", amount: 2900, currency: "eur" } },
@@ -221,7 +227,12 @@ test("unknown price, wrong amount, wrong currency, unexpected livemode, inconsis
       assert.equal(r.json.rejected, true, `${c.name}: rejected flag, body=${JSON.stringify(r.json)}`);
       assert.equal(r.json.reason, c.reason, `${c.name}: reason`);
       const sub = await paidStatus(up.client, up.pairing_code);
-      assert.equal(sub.code, "NOT_PAID_YET", `${c.name}: no key issued, got ${JSON.stringify(sub)}`);
+      // Recette phase 3 (9d): money collected then refused → the pairing is refused (CHECKOUT_REFUSED, nothing issued) and
+      // ONE urgent human refund_and_cancel is queued. livemode_mismatch: the server cannot act on the other account.
+      assert.equal(sub.code, c.livemode ? "NOT_PAID_YET" : "CHECKOUT_REFUSED", `${c.name}: no key issued, got ${JSON.stringify(sub)}`);
+      assert.equal(sub.api_key ?? null, null, `${c.name}: no key`);
+      const acts = await rejectedMoneyActions(dataDir);
+      assert.deepEqual(acts, c.livemode ? [] : [{ kind: "refund_and_cancel", priority: "urgent", status: "pending", rejected_reason: c.reason }], `${c.name}: human action`);
       assert.equal(await subscriptionCount(dataDir), 0, `${c.name}: no subscription`);
       const lineLog = logs.find((l) => l.event === e.id);
       assert.ok(lineLog, `${c.name}: a log line for the event`);
@@ -254,7 +265,8 @@ test("missing or empty price table: refuse the checkout, no key, log the reason"
       assert.equal(r.json.rejected, true, `${run.name}: rejected`);
       assert.equal(r.json.reason, run.reason, `${run.name}: reason`);
       const sub = await paidStatus(up.client, up.pairing_code);
-      assert.equal(sub.code, "NOT_PAID_YET", `${run.name}: no key`);
+      assert.equal(sub.code, "CHECKOUT_REFUSED", `${run.name}: no key`);
+      assert.deepEqual(await rejectedMoneyActions(dataDir), [{ kind: "refund_and_cancel", priority: "urgent", status: "pending", rejected_reason: run.reason }], `${run.name}: human action`);
       assert.equal(await subscriptionCount(dataDir), 0, `${run.name}: no subscription`);
       const lineLog = logs.find((l) => l.event === e.id);
       assert.ok(lineLog, `${run.name}: log line`);

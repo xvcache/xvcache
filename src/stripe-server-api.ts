@@ -33,8 +33,12 @@ export type ServerCheckoutSession = { id: string; url: string; expires_at: numbe
 export interface StripeServerApi {
   /** POST /v1/checkout/sessions */
   createCheckoutSession(p: ServerCheckoutParams): Promise<ServerCheckoutSession>;
-  /** Draft invoice of a trial that nobody agreed to pay: auto_advance=false, finalize without collection, void, cancel. */
-  stopTrialInvoice(invoice: string, subscription: string): Promise<void>;
+  /**
+   * Draft invoice of a trial that nobody agreed to pay: auto_advance=false, finalize without collection, void, cancel
+   * (stopTrialInvoiceRequests). Starts at `fromStep` (retry after a partial failure: no second finalize); on failure throws
+   * a StripeApiError carrying the HTTP status and the index of the step that failed (see runStripeSteps).
+   */
+  stopTrialInvoice(invoice: string, subscription: string, fromStep?: number): Promise<void>;
   /** A payment method appeared on a trial (e.g. portal): no renewal at the end of the trial (no invoice at all). */
   stopTrialCharges(subscription: string): Promise<void>;
   /** A trial replaced by a paid server session, or started outside the server: cancelled now, without invoice. */
@@ -42,6 +46,29 @@ export interface StripeServerApi {
 }
 
 export type StripeRequest = { method: "POST" | "DELETE"; path: string; form: Record<string, string> };
+
+/** Error of a Stripe call: HTTP status (undefined = network error) and index of the step that failed in a chain. */
+export class StripeApiError extends Error {
+  constructor(message: string, readonly status?: number, readonly step: number = 0) {
+    super(message);
+    this.name = "StripeApiError";
+  }
+}
+/** Recette phase 3: 429 (rate limit, test clock advancing) and 5xx / network errors are retried; any other 4xx is not. */
+export function isTransientStripeError(e: unknown): boolean {
+  const status = e instanceof StripeApiError ? e.status : (e as { status?: unknown })?.status;
+  if (typeof status !== "number") return true;
+  return status === 429 || status >= 500;
+}
+/** Runs a chain of requests from `fromStep`; a failure is rethrown as StripeApiError with its step index. */
+export async function runStripeSteps(send: (r: StripeRequest) => Promise<void>, reqs: readonly StripeRequest[], fromStep = 0): Promise<void> {
+  for (let i = Math.max(0, fromStep); i < reqs.length; i++) {
+    try { await send(reqs[i]); } catch (e) {
+      const status = e instanceof StripeApiError ? e.status : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : undefined;
+      throw new StripeApiError(e instanceof Error ? e.message : String(e), status, i);
+    }
+  }
+}
 
 export function checkoutExpiresAt(now: Date, minutes: number = LAUNCH_CHECKOUT.expiresMinutes): number {
   const m = Math.min(Math.max(minutes, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES.min), STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES.max);

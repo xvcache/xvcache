@@ -232,7 +232,7 @@ test("2) paid while the launch seats are full: no key, get_subscription says LAU
     assert.doesNotMatch(JSON.stringify(logs) + alerts.join(""), /@|xvc_/);
   } finally { await srv.close(); }
   // With automatic actions switched on by the caller (tests only): money / plan actions are STILL never executed
-  // (human review); only the launch Payment Link toggle may be, once.
+  // (human review). Recette phase 3 (écart 4): the launch Payment Link toggle is no longer queued at all.
   const auto = await setup("full-paid-auto", { launchSeatsMax: 1, billingActions: actions, billingActionsAutomatic: true });
   try {
     const w = await pairing(auto.store, "launch");
@@ -241,7 +241,7 @@ test("2) paid while the launch seats are full: no key, get_subscription says LAU
     const e = paidLaunchCheckout(l.ref, "sub_auto_l");
     await post(auto.hook, e);
     await post(auto.hook, e); // replay: no second action
-    assert.deepEqual(executed, [{ link: true, kind: "deactivate_launch_payment_link" }]);
+    assert.deepEqual(executed, []);
     const review = (await auto.store.operatorActions()).find((a) => a.subscription === "sub_auto_l")!;
     assert.equal(review.status, "pending");
   } finally { await auto.srv.close(); }

@@ -1,10 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type http from "node:http";
 import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, type OperatorAction, type PendingKeyDelivery, type SubscriptionStatus, type SubscriptionStore } from "./subscriptions.js";
-import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
+import { isPaidPlanId, type Billing, type CheckoutRequest, type CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
-import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC, PREVENTIVE_ACTIONS_AUTOMATIC, PRICE_INTERVAL_DEFAULT } from "./v1-rules.js";
-import type { StripeServerApi } from "./stripe-server-api.js";
+import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC, PREVENTIVE_ACTIONS_AUTOMATIC, PRICE_INTERVAL_DEFAULT, LAUNCH_PLAN_ID } from "./v1-rules.js";
+import { StripeApiError, isTransientStripeError, type StripeServerApi } from "./stripe-server-api.js";
 
 /**
  * L4 — Stripe billing for the hosted server, with no Stripe SDK and no Stripe secret key on the server:
@@ -180,7 +180,8 @@ export type StripeBillingActions = {
 /** @deprecated name kept for 825c956 callers. */
 export type BillingActions = StripeBillingActions;
 /** Kinds that need no human choice nor customer consent; everything else is never executed by the server. */
-export const AUTOMATABLE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze(["deactivate_launch_payment_link", "reactivate_launch_payment_link"]);
+/** Recette phase 3 (écart 4): empty — the launch Payment Link toggles are no longer queued (sales go through server sessions). */
+export const AUTOMATABLE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze([]);
 /** Arbitrage (e): prevent a charge (no money moves). Executed through StripeServerApi when wired; else human + alert. */
 export const PREVENTIVE_ACTION_KINDS: readonly OperatorAction["kind"][] = Object.freeze(["void_trial_invoice", "stop_trial_charges", "cancel_trial_subscription"]);
 
@@ -202,6 +203,24 @@ export function subscriptionPriceTerms(o: Obj, table: PriceTable): { ok: true } 
   }
   return { ok: true };
 }
+
+/**
+ * Recette phase 3 (écart 9): does a Stripe object carry an XVcache marker? Metadata xvcache_origin, an XVcache plan_id or a
+ * price_id (session, subscription, or the subscription details of an invoice), or a client_reference_id "xvr_…".
+ * Objects with none of them AND unknown to the store were created outside XVcache on the same account: ignored + logged.
+ */
+export function hasXvcacheMarker(evt: Obj): boolean {
+  const o: Obj = evt?.data?.object ?? {};
+  const mds: Obj[] = [o.metadata, o.subscription_details?.metadata, o.parent?.subscription_details?.metadata, o.subscription_data?.metadata]
+    .filter((m) => m && typeof m === "object");
+  for (const md of mds) {
+    if (typeof md.xvcache_origin === "string" && md.xvcache_origin) return true;
+    if (typeof md.plan_id === "string" && (isPaidPlanId(md.plan_id) || md.plan_id === LAUNCH_PLAN_ID)) return true;
+    if (typeof md.price_id === "string" && md.price_id.startsWith("price_")) return true;
+  }
+  return typeof o.client_reference_id === "string" && o.client_reference_id.startsWith("xvr_");
+}
+const FOREIGN_CHECKED_KINDS: readonly BillingEvent["kind"][] = Object.freeze(["checkout_completed", "checkout_terminal", "subscription_status", "trial_will_end", "invoice_created", "invoice_paid", "invoice_failed"]);
 
 /** HTTP handler for POST /stripe/webhook. Never logs secrets nor personal data (ids and types only). */
 export type StripeWebhookOptions = {
@@ -262,6 +281,37 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     reply(200, { ok: false, received: evt.id, rejected: true, reason: "livemode_mismatch" });
     return;
   }
+  // Recette phase 3 (écart 9): objects created outside XVcache on the same Stripe account are ignored (and logged).
+  if (FOREIGN_CHECKED_KINDS.includes(norm.kind) && !hasXvcacheMarker(evt)) {
+    const n = norm as { ref?: string | null; session?: string; subscription?: string };
+    const known = typeof o.store.knowsBillingObject === "function"
+      ? await o.store.knowsBillingObject({ ref: n.ref, session: n.session, subscription: n.subscription }) : true;
+    if (!known) {
+      log({ ok: true, event: evt.id, type: evt.type, livemode: evt.livemode === true, ignored: "not_xvcache", ...(n.subscription ? { subscription: n.subscription } : {}) });
+      reply(200, { ok: true, received: evt.id, ignored: "not_xvcache" });
+      return;
+    }
+  }
+  /**
+   * Recette phase 3 (9d): money collected on something the price check refuses is NEVER left alone: one URGENT human
+   * refund_and_cancel (recorded once per event, reused per subscription), alerted; never an automatic refund.
+   */
+  const rejectMoney = async (reason: string, subscription: string | undefined, extra: Record<string, unknown> = {}): Promise<boolean> => {
+    const n = norm as { session?: string; ref?: string | null; customer?: string; amount_total?: number; currency?: string };
+    log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason, money_rejected: true, ...extra });
+    let rr: BillingResult;
+    try {
+      rr = await o.store.applyBillingEvent({ id: evt.id, created: norm.created, kind: "payment_rejected", reason, ...(n.session ? { session: n.session } : {}), ref: n.ref ?? null, ...(subscription ? { subscription } : {}), ...(n.customer ? { customer: n.customer } : {}), ...(typeof n.amount_total === "number" ? { amount: n.amount_total } : {}), ...(n.currency ? { currency: n.currency } : {}) });
+    } catch (e) {
+      log({ ok: false, event: evt.id, type: evt.type, error: e instanceof Error ? e.message : String(e) });
+      reply(500, { ok: false, error: "store error" });
+      return false;
+    }
+    for (const a of rr.operator_action ? [rr.operator_action] : []) await operatorAction(a, evt, o, log);
+    log({ ok: false, event: evt.id, type: evt.type, money_rejected_action: rr.operator_action?.id ?? null, applied: rr.applied });
+    reply(200, { ok: false, received: evt.id, rejected: true, reason, ...(rr.duplicate ? { duplicate: true } : {}), ...(rr.operator_action ? { operator_action: rr.operator_action.kind } : {}) });
+    return true;
+  };
   // Paid checkouts must match the configured price table before any key or subscription is created.
   // HTTP 200 + rejected (not 4xx): the event is understood and will never be honoured, so Stripe
   // must not retry it for days; a later retry must also not suddenly mint a key if the table changes.
@@ -288,12 +338,14 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
       return;
     }
     if (!check.ok) {
+      if (norm.first_payment) { await rejectMoney(check.reason, norm.subscription, priceCheckLogFields(check)); return; }
       log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, ...priceCheckLogFields(check) });
       reply(200, { ok: false, received: evt.id, rejected: true, reason: check.reason });
       return;
     }
     // V1: Cabinet (59 €) is planned but not sold. A paid Cabinet checkout is refused like a non-conforming price.
     if (!isV1SaleablePlan(check.plan_id)) {
+      if (norm.first_payment) { await rejectMoney("plan_not_on_sale", norm.subscription, { plan_id: check.plan_id }); return; }
       log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason: "plan_not_on_sale", plan_id: check.plan_id });
       reply(200, { ok: false, received: evt.id, rejected: true, reason: "plan_not_on_sale" });
       return;
@@ -306,6 +358,8 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     if (!terms.ok) {
       log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason: "price_terms_mismatch", price_id: terms.price_id, field: terms.field });
       try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`xvcache-billing URGENT price_terms_mismatch: Stripe price ${terms.price_id} (${terms.field}) differs from the price table; event ${evt.id} ignored, check the Stripe price`); } catch { /* never break the webhook */ }
+      // Recette phase 3: a subscription that collects money (active / past_due) on such a price → human refund_and_cancel.
+      if (norm.kind === "subscription_status" && (norm.status === "active" || norm.status === "past_due")) { await rejectMoney("price_terms_mismatch", norm.subscription, { price_id: terms.price_id, field: terms.field }); return; }
       reply(200, { ok: false, received: evt.id, rejected: true, reason: "price_terms_mismatch" });
       return;
     }
@@ -354,23 +408,64 @@ async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptio
   log({ ok: false, operator_alert: true, event: evt.id, type: evt.type, action: a.id, kind: a.kind, reason: a.reason, priority: a.priority, due_before: a.due_before, subscription: a.subscription, status: a.status, automatic: auto, ...(lastChance ? { last_chance: true } : {}) });
   try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(msg); } catch { /* alerting must not break the webhook */ }
   if (!auto || a.status !== "pending") return;
+  if (preventive) { await runPreventive(a, { store: o.store, stripeServerApi: o.stripeServerApi!, log, onOperatorAlert: o.onOperatorAlert }); return; }
   try {
-    if (preventive) {
-      const api = o.stripeServerApi!;
-      if (a.kind === "void_trial_invoice") {
-        if (!a.invoice) throw new Error("no invoice id");
-        await api.stopTrialInvoice(a.invoice, a.subscription!);
-      } else if (a.kind === "stop_trial_charges") await api.stopTrialCharges(a.subscription!);
-      else await api.cancelTrialSubscription(a.subscription!);
-    } else {
-      await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
-    }
+    await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
     await o.store.markOperatorAction(a.id, { ok: true });
     a.status = "executed";
   } catch (e) {
     await o.store.markOperatorAction(a.id, { ok: false, error: e instanceof Error ? e.message : String(e) }).catch(() => {});
     log({ ok: false, operator_action_failed: true, action: a.id, kind: a.kind, subscription: a.subscription });
   }
+}
+
+type PreventiveDeps = { store: SubscriptionStore; stripeServerApi: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void };
+const preventiveInFlight = new Set<string>();
+/**
+ * Recette phase 3 (écart 2): one attempt of a preventive action. 429 / 5xx / network → stays pending with a growing,
+ * bounded retry delay (the chain resumes at the failing step); retries exhausted or a non-transient error → URGENT human.
+ */
+async function runPreventive(a: OperatorAction, d: PreventiveDeps): Promise<void> {
+  if (preventiveInFlight.has(a.id)) return;
+  preventiveInFlight.add(a.id);
+  const log = d.log ?? ((l) => process.stderr.write(`xvcache-billing ${JSON.stringify(l)}\n`));
+  try {
+    try {
+      if (a.kind === "void_trial_invoice") {
+        if (!a.invoice) throw new StripeApiError("no invoice id on the action", 400, 0);
+        await d.stripeServerApi.stopTrialInvoice(a.invoice, a.subscription!, a.steps_done ?? 0);
+      } else if (a.kind === "stop_trial_charges") await d.stripeServerApi.stopTrialCharges(a.subscription!);
+      else await d.stripeServerApi.cancelTrialSubscription(a.subscription!);
+      await d.store.recordPreventiveAttempt(a.id, { ok: true });
+      a.status = "executed";
+      log({ ok: true, operator_action_executed: true, action: a.id, kind: a.kind, subscription: a.subscription, attempt: (a.attempts ?? 0) + 1 });
+    } catch (e) {
+      const transient = isTransientStripeError(e);
+      const status = e instanceof StripeApiError ? e.status : undefined;
+      const step = e instanceof StripeApiError ? e.step : undefined;
+      const u = await d.store.recordPreventiveAttempt(a.id, { ok: false, transient, error: `${status ?? "network"}: ${e instanceof Error ? e.message : String(e)}`, ...(step !== undefined ? { step } : {}) });
+      if (u) Object.assign(a, u);
+      log({ ok: false, operator_action_retry: !u?.needs_human, action: a.id, kind: a.kind, subscription: a.subscription, http_status: status ?? null, step: step ?? null, attempts: u?.attempts, next_attempt_at: u?.next_attempt_at ?? null, needs_human: u?.needs_human === true });
+      if (u?.needs_human) {
+        const why = transient ? `retries exhausted after ${u.attempts} attempts (last: HTTP ${status ?? "network"})` : `Stripe refused it (HTTP ${status ?? "?"}, not retried)`;
+        try { (d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] URGENT operator action ${a.kind} subscription=${a.subscription}${a.invoice ? ` invoice=${a.invoice}` : ""}: ${why}; a human must do it now in the Stripe Dashboard (xvcache-remote --billing-actions)`); } catch { /* never break */ }
+      }
+    }
+  } finally {
+    preventiveInFlight.delete(a.id);
+  }
+}
+
+/** Runs the preventive actions whose retry time has come. Returns the number of attempts made. Idempotent. */
+export async function retryPreventiveActions(d: PreventiveDeps): Promise<number> {
+  const due = await d.store.duePreventiveActions(PREVENTIVE_ACTION_KINDS);
+  let n = 0;
+  for (const a of due) {
+    if (!a.subscription || preventiveInFlight.has(a.id)) continue;
+    await runPreventive(a, d);
+    n++;
+  }
+  return n;
 }
 
 /** Billing through a Stripe Payment Link (no API key needed on the server). */

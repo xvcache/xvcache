@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -221,7 +221,9 @@ export type OperatorAction = {
   reason: "launch_seats_full" | "duplicate_payment" | "launch_seats_full_on_conversion" | "trial_will_end_seats_full" | "launch_seats_reached_max" | "launch_seat_released" | "key_delivery_unavailable"
     | "trial_card_collected" | "trial_end_behavior_not_cancel" | "essentiel_consent_after_trial"
     | "not_server_session" | "unknown_checkout_reference" | "trial_charged_without_conversion" | "trial_card_added"
-    | "trial_invoice_without_conversion" | "trial_replaced_by_paid_subscription" | "past_due";
+    | "trial_invoice_without_conversion" | "trial_replaced_by_paid_subscription" | "past_due"
+    /** Recette phase 3 (9d): money collected on a checkout / subscription the price check rejected. */
+    | "payment_rejected";
   priority: "urgent" | "high" | "normal";
   owner: string;
   /** Deadline: for trial_end_seats_full, the END OF THE TRIAL (after it Stripe charges automatically). */
@@ -245,6 +247,15 @@ export type OperatorAction = {
   status: "pending" | "in_progress" | "executed" | "failed";
   done_at?: string;
   error?: string;
+  /** payment_rejected: why the price check refused the money (plan_mismatch, amount_mismatch, price_terms_mismatch…). */
+  rejected_reason?: string;
+  /** Recette phase 3: preventive Stripe calls retried after 429 / 5xx (bounded, growing delays). */
+  attempts?: number;
+  next_attempt_at?: string;
+  /** stopTrialInvoice chain: steps already done (the retry starts at the step that failed). */
+  steps_done?: number;
+  /** Retries exhausted or non-transient error: a human must do it now (urgent); the server no longer calls Stripe. */
+  needs_human?: boolean;
 };
 
 type StoreFile = {
@@ -316,9 +327,14 @@ export type BillingEvent =
   | { id: string; created: number; kind: "trial_will_end"; subscription: string; customer?: string; trial_end?: number; plan_id?: string }
   /** invoice.created: draft invoice, finalised and charged about 1 h later (automatic collection). */
   | { id: string; created: number; kind: "invoice_created"; subscription?: string; customer?: string; amount_due?: number; billing_reason?: string; invoice?: string }
+  /**
+   * Recette phase 3 (9d): money the webhook price check refused (plan / amount / currency / price / recurrence / plan not
+   * on sale). Recorded once (event id) → URGENT human refund_and_cancel; never an automatic refund.
+   */
+  | { id: string; created: number; kind: "payment_rejected"; reason: string; session?: string; ref?: string | null; subscription?: string; customer?: string; amount?: number; currency?: string }
   | { id: string; created: number; kind: "ignored"; type: string };
 
-export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
+export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session" | "payment_rejected"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
 
 export const MAX_STRIPE_EVENT_IDS = 5000;
 
@@ -443,6 +459,62 @@ export class SubscriptionStore {
       a.done_at = this.now().toISOString();
       if (r.error) a.error = r.error.replace(/[\r\n]+/g, " ").slice(0, 200); else delete a.error;
     });
+  }
+
+  /**
+   * Recette phase 3 (écart 2): outcome of one attempt of a preventive Stripe action (void / stop / finalize / cancel).
+   * - ok → executed;
+   * - transient (429, 5xx, network) and attempts left → stays PENDING, next_attempt_at = now + growing delay, steps kept;
+   * - otherwise (retries exhausted, or a non-transient 4xx) → needs_human, URGENT, still pending: the server stops calling.
+   * Idempotent: an action already executed or handed to a human is never changed by a late attempt.
+   */
+  recordPreventiveAttempt(id: string, r: { ok: true } | { ok: false; transient: boolean; error: string; step?: number }): Promise<OperatorAction | undefined> {
+    return this.tx((data) => {
+      const a = (data.operator_actions ?? []).find((x) => x.id === id);
+      if (!a || a.status === "executed" || a.needs_human) return a ? { ...a } : undefined;
+      const now = this.now();
+      if (r.ok) {
+        a.status = "executed"; a.done_at = now.toISOString();
+        delete a.next_attempt_at; delete a.error;
+        return { ...a };
+      }
+      a.attempts = (a.attempts ?? 0) + 1;
+      if (typeof r.step === "number" && r.step > (a.steps_done ?? 0)) a.steps_done = r.step;
+      a.error = r.error.replace(/[\r\n]+/g, " ").slice(0, 200);
+      a.status = "pending";
+      if (r.transient && a.attempts < PREVENTIVE_RETRY.maxAttempts) {
+        a.next_attempt_at = new Date(now.getTime() + preventiveRetryDelayMs(a.attempts)).toISOString();
+      } else {
+        delete a.next_attempt_at;
+        a.needs_human = true;
+        a.priority = "urgent";
+      }
+      return { ...a };
+    });
+  }
+
+  /** Preventive actions waiting for an automatic retry whose time has come (not executed, not handed to a human). */
+  duePreventiveActions(kinds: readonly OperatorActionKind[]): Promise<OperatorAction[]> {
+    return this.tx((data) => {
+      const now = this.now().getTime();
+      return (data.operator_actions ?? []).filter((a) => kinds.includes(a.kind) && a.status === "pending" && !a.needs_human
+        && typeof a.next_attempt_at === "string" && Date.parse(a.next_attempt_at) <= now).map((a) => ({ ...a }));
+    }, false);
+  }
+
+  /**
+   * Recette phase 3 (écart 9): does this store know the Stripe object (a pairing reference, a server session, a
+   * subscription it has seen, a key, a seat or an action)? Used to ignore objects created OUTSIDE XVcache on the account.
+   */
+  knowsBillingObject(o: { ref?: string | null; session?: string; subscription?: string }): Promise<boolean> {
+    return this.tx((data) => {
+      if (o.ref && data.pairings.some((p) => checkoutRefFromCodeHash(p.code_hash) === o.ref)) return true;
+      if (o.session && data.server_sessions?.[o.session]) return true;
+      const sub = o.subscription;
+      if (!sub) return false;
+      return !!data.stripe_subs?.[sub] || data.subscriptions.some((r) => r.stripe_subscription === sub)
+        || !!data.launch_seats?.holders?.[sub] || (data.operator_actions ?? []).some((a) => a.subscription === sub);
+    }, false);
   }
 
   /** Price ids of a Stripe subscription, as last seen in customer.subscription.* events (undefined if unknown). */
@@ -1066,7 +1138,8 @@ export class SubscriptionStore {
       } = {}): OperatorAction => {
         data.operator_actions ??= [];
         const open = (x: OperatorAction) => x.status === "pending" || x.status === "in_progress";
-        const same = data.operator_actions.find((x) => x.kind === kind && x.reason === reason && (o.subscription ? x.subscription === o.subscription : open(x)));
+        const evSession = ev.kind === "checkout_completed" || ev.kind === "payment_rejected" ? ev.session : undefined;
+        const same = data.operator_actions.find((x) => x.kind === kind && x.reason === reason && (o.subscription ? x.subscription === o.subscription : evSession ? x.session === evSession : open(x)));
         if (same) return same;
         const a: OperatorAction = {
           id: "act_" + randomBytes(8).toString("hex"), at: nowIso, kind, reason,
@@ -1078,23 +1151,18 @@ export class SubscriptionStore {
           event_id: ev.id, status: "pending",
           ...(o.subscription ? { subscription: o.subscription } : {}),
           ...("customer" in ev && ev.customer ? { customer: ev.customer } : {}),
-          ...(ev.kind === "checkout_completed" ? { session: ev.session } : {}),
+          ...(ev.kind === "checkout_completed" || (ev.kind === "payment_rejected" && ev.session) ? { session: ev.session } : {}),
         };
         data.operator_actions.push(a);
         return a;
       };
-      /** Oracle 1: when the cap is reached, the launch Payment Link must be closed (by a human: no Stripe key here). */
+      /**
+       * Recette phase 3 (écart 4): launch is sold only through server Checkout Sessions (arbitrages a/b), so the cap is
+       * enforced before any session exists: no more deactivate / reactivate actions for a launch Payment Link (noise).
+       * The kinds stay in the types only for actions stored by older versions.
+       */
       const linkActions: OperatorAction[] = [];
-      const afterSeatChange = () => {
-        const held = this.seatsUsed(data);
-        if (held >= seatMax && seats.link_state !== "close_requested") {
-          seats.link_state = "close_requested";
-          linkActions.push(queueAction("deactivate_launch_payment_link", "launch_seats_reached_max", { priority: "urgent" }));
-        } else if (held < seatMax && seats.link_state === "close_requested") {
-          seats.link_state = "open";
-          linkActions.push(queueAction("reactivate_launch_payment_link", "launch_seat_released", { priority: "normal" }));
-        }
-      };
+      const afterSeatChange = () => { /* nothing to queue: see above */ };
       const withLinkActions = (r: BillingResult): BillingResult => (linkActions.length ? { ...r, operator_actions: [...(r.operator_actions ?? []), ...linkActions] } : r);
       const keyLinkMissing = (subscription?: string): OperatorAction =>
         queueAction("send_key_link", "key_delivery_unavailable", { subscription, priority: "high" });
@@ -1244,7 +1312,8 @@ export class SubscriptionStore {
           data.subscriptions.push(rec);
           p.state = "active";
           p.key_hash = rec.key_hash;
-          if (ev.subscription && !known) subs[ev.subscription] = { status, at: ev.created, customer: ev.customer };
+          // Recette phase 3: never overwrite the entry just set above (trial_origin / charged were lost when the checkout came first).
+          if (ev.subscription && !known) subs[ev.subscription] = { ...subs[ev.subscription], status, at: ev.created, customer: ev.customer };
           if (seats.holders[ev.subscription ?? `session:${ev.session}`]) seats.holders[ev.subscription ?? `session:${ev.session}`].key_hash = rec.key_hash;
           const delivery = email && wrap ? this.newDelivery(data, api_key, rec.key_hash, email, p.lang, wrap, ev.id) : undefined;
           // Julien 24/11: the key is NEVER kept for the AI. Without an email link it cannot reach the customer: alert + action.
@@ -1363,6 +1432,17 @@ export class SubscriptionStore {
           operator_action.last_chance_at ??= nowIso;
           return { duplicate: false, applied: "invoice_created:trial_invoice_stopped", operator_action, last_chance: true };
         }
+        case "payment_rejected": {
+          // Recette phase 3 (9d): money was collected but the price check refused it → no key, no seat; a HUMAN refunds and
+          // cancels (urgent, alerted). An open refund_and_cancel on the same subscription is reused (no double refund).
+          const p = ev.ref ? data.pairings.find((x) => checkoutRefFromCodeHash(x.code_hash) === ev.ref) : undefined;
+          if (p && p.state === "pending") p.state = "refused";
+          const open = (x: OperatorAction) => x.status === "pending" || x.status === "in_progress";
+          const existing = ev.subscription ? (data.operator_actions ?? []).find((x) => x.kind === "refund_and_cancel" && x.subscription === ev.subscription && open(x)) : undefined;
+          const a = existing ?? queueAction("refund_and_cancel", "payment_rejected", { subscription: ev.subscription, priority: "urgent", options: PAID_WITHOUT_SEAT_OPTIONS });
+          a.rejected_reason ??= ev.reason;
+          return { duplicate: false, applied: `payment_rejected:${ev.reason}${existing ? ":action_exists" : ""}`, rejected: "payment_rejected", operator_action: a };
+        }
         case "checkout_terminal": {
           // Arbitrage (a): ONLY a terminal Stripe state releases a reservation (never the clock).
           const ss = data.server_sessions?.[ev.session];
@@ -1441,7 +1521,7 @@ export class SubscriptionStore {
       rec.conversion_requested_at = nowIso;
       const base = { trial_subscription: sub, lang: rec.default_lang ?? "fr", ...(rec.stripe_customer ? { customer: rec.stripe_customer } : {}), ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}) };
       if (o.choice === "essentiel") {
-        if (!o.consent?.quote.trim()) return toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge.");
+        if (!o.consent?.quote.trim()) return toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge.", consentRequiredMessage("essentiel", rec.default_lang));
         rec.essentiel_consent = { quote: o.consent.quote.slice(0, 500), at: o.consent.at };
         return { ok: true as const, plan_id: "essentiel", consent_essentiel: true, ...base };
       }
@@ -1462,12 +1542,17 @@ export class SubscriptionStore {
    * Arbitrage (g) Q6 — operator: replace a key (lost / compromised) WITHOUT touching the seat: the old key stops working,
    * the new one is delivered only through a one-time email link (sent by the running server's delivery service).
    */
-  reissueKey(ref: string): Promise<{ ok: true; id: string; previous: string; delivery?: PendingKeyDelivery; masked_email?: string } | { ok: false; error: "not_found" | "ambiguous" | "canceled" | "no_email" }> {
+  /**
+   * Arbitrage (g) Q6: new key, same record and seat. Recette phase 3 (écart 8): the email settings of THIS process are no
+   * longer required (the operator CLI usually runs without them): the one-time link is queued (`queued`) and sent when
+   * the server with key email resumes its queue (KeyDeliveryService.resume). `email_configured` tells the CLI to warn.
+   */
+  reissueKey(ref: string): Promise<{ ok: true; id: string; previous: string; delivery: PendingKeyDelivery; masked_email: string; queued: true; email_configured: boolean } | { ok: false; error: "not_found" | "ambiguous" | "canceled" | "no_email" }> {
     return this.tx(async (data) => {
       const rec = this.findKey(data, ref);
       if (rec === "not_found" || rec === "ambiguous") return { ok: false as const, error: rec };
       if (rec.status === "canceled") return { ok: false as const, error: "canceled" as const };
-      if (!rec.email || !this.keyDeliveryEnabled) return { ok: false as const, error: "no_email" as const };
+      if (!rec.email) return { ok: false as const, error: "no_email" as const };
       const wrap = await this.getWrapKey();
       const now = this.now().toISOString();
       for (const d of (data.key_deliveries ?? []).filter((x) => x.key_hash === rec.key_hash)) { this.clearDeliverySecrets(d); d.superseded_at ??= now; }
@@ -1479,7 +1564,7 @@ export class SubscriptionStore {
       for (const h of Object.values(data.launch_seats?.holders ?? {})) if (h.key_hash === oldHash) h.key_hash = rec.key_hash;
       const delivery = this.newDelivery(data, api_key, rec.key_hash, rec.email, rec.default_lang ?? "fr", wrap);
       (data.operator_log ??= []).push({ at: now, action: "reissue_key", id: keyIdOf(rec.key_hash), detail: `previous=${keyIdOf(oldHash)}` });
-      return { ok: true as const, id: keyIdOf(rec.key_hash), previous: keyIdOf(oldHash), delivery, masked_email: maskEmail(rec.email) };
+      return { ok: true as const, id: keyIdOf(rec.key_hash), previous: keyIdOf(oldHash), delivery, masked_email: maskEmail(rec.email), queued: true as const, email_configured: this.keyDeliveryEnabled };
     });
   }
 

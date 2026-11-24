@@ -1,0 +1,4731 @@
+{
+ "_comment": "Real Stripe sandbox webhook payloads (livemode=false) captured by stripe listen during the recette of 24/11/2026: phase 3 (6dba9af, P3-events.jsonl) and phase 2 ter (56c5a23, P2T-events.jsonl). Masked: emails, names, addresses, phones, client_reference_id (xvr_FIXTURE, replaced in tests), every URL, anything secret-looking. No secret. Local fixtures only; never sent to Stripe.",
+ "p3_9d_note": "Case 9d: 29 EUR paid on the historic Essentiel Payment Link with the client_reference_id of a launch pairing -> price check plan_mismatch; before the phase 3 fixes no operator action was created.",
+ "p3_temoin_note": "Witness subscription created OUTSIDE XVcache on the same account (metadata recette/temoin only, no plan_id / price_id / xvcache_origin).",
+ "events": {
+  "p3_9d_checkout_essentiel_link_launch_ref": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528623,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": false,
+     "allowed_payment_method_types": null,
+     "amount_subtotal": 2900,
+     "amount_total": 2900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": "auto",
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": {
+      "business_name": null,
+      "individual_name": null,
+      "shipping_details": null
+     },
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795528613,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": "cus_VghcbbkIn1STJe",
+     "customer_account": null,
+     "customer_creation": "if_required",
+     "customer_details": {
+      "address": {
+       "city": null,
+       "country": "FR",
+       "line1": null,
+       "line2": null,
+       "postal_code": null,
+       "state": null
+      },
+      "business_name": null,
+      "email": "client@exemple.invalid",
+      "individual_name": null,
+      "name": "Client Exemple",
+      "phone": null,
+      "tax_exempt": "none",
+      "tax_ids": []
+     },
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795615012,
+     "id": "cs_test_a0FIMeUeSfYOFjPoEKkZIWWbP5xKC6FZ7B2E0Z09dsc5Xdrs22SHYBZ5Rd",
+     "integration_identifier": null,
+     "invoice": "in_1UfKDQCz8d2UHOH99PGCIE4T",
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "auto",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "lookup_key": "recette-2026-11-24-essentiel-29",
+      "plan_id": "essentiel",
+      "price_id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "recette": "recette-2026-11-24-link-essentiel-sansessai"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": "plink_1UfGnICz8d2UHOH9Scw0LWdV",
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": {
+      "id": "pmc_1UfGk3Cz8d2UHOH9rV3bihyI",
+      "parent": null
+     },
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card",
+      "klarna",
+      "link",
+      "amazon_pay"
+     ],
+     "payment_status": "paid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "complete",
+     "submit_type": "auto",
+     "subscription": "sub_1UfKDSCz8d2UHOH9PrZeWqrx",
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfKDTCz8d2UHOH9zK1lgl2Y",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.completed"
+  },
+  "p3_9d_sub_created": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528622,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1795528620,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528612
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528620,
+     "currency": "eur",
+     "customer": "cus_VghcbbkIn1STJe",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": "pm_1UfKDPCz8d2UHOH9Xm1AqFal",
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfKDSCz8d2UHOH9PrZeWqrx",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528620,
+        "current_period_end": 1798120620,
+        "current_period_start": 1795528620,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghcH4pJCuor68",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKDSCz8d2UHOH9PrZeWqrx",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKDSCz8d2UHOH9PrZeWqrx"
+     },
+     "latest_invoice": "in_1UfKDQCz8d2UHOH99PGCIE4T",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "essentiel",
+      "recette": "recette-2026-11-24"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": {
+       "acss_debit": null,
+       "bancontact": null,
+       "billie": null,
+       "blik": null,
+       "card": {
+        "network": null,
+        "request_three_d_secure": "automatic"
+       },
+       "customer_balance": null,
+       "konbini": null,
+       "payto": null,
+       "pix": null,
+       "sepa_debit": null,
+       "upi": null,
+       "us_bank_account": null
+      },
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": null,
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528620,
+     "status": "active",
+     "test_clock": null,
+     "transfer_data": null,
+     "trial_end": null,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "create_invoice"
+      }
+     },
+     "trial_start": null
+    }
+   },
+   "id": "evt_1UfKDTCz8d2UHOH9YG6CLd94",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": "6a6dde23-cf8d-4812-aa00-cdcf551ae64e"
+   },
+   "type": "customer.subscription.created"
+  },
+  "p3_9d_invoice_paid_2900": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528622,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 2900,
+     "amount_overpaid": 0,
+     "amount_paid": 2900,
+     "amount_remaining": 0,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 0,
+     "attempted": true,
+     "auto_advance": false,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": null,
+     "billing_reason": "subscription_create",
+     "collection_method": "charge_automatically",
+     "created": 1795528620,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VghcbbkIn1STJe",
+     "customer_account": null,
+     "customer_address": {
+      "city": null,
+      "country": "FR",
+      "line1": null,
+      "line2": null,
+      "postal_code": null,
+      "state": null
+     },
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": 1795528620,
+     "ending_balance": 0,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": "https://masked.invalid/",
+     "id": "in_1UfKDQCz8d2UHOH99PGCIE4T",
+     "invoice_pdf": "https://masked.invalid/",
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 2900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €29.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UfKDQCz8d2UHOH9sY9RDdGe",
+        "invoice": "in_1UfKDQCz8d2UHOH99PGCIE4T",
+        "livemode": false,
+        "metadata": {
+         "plan_id": "essentiel",
+         "recette": "recette-2026-11-24"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfKDSCz8d2UHOH9PrZeWqrx",
+          "subscription_item": "si_VghcH4pJCuor68"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1798120620,
+         "start": 1795528620
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 2900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfKDQCz8d2UHOH99PGCIE4T/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": null,
+     "number": "7GIU261Y-0065",
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "plan_id": "essentiel",
+        "recette": "recette-2026-11-24"
+       },
+       "subscription": "sub_1UfKDSCz8d2UHOH9PrZeWqrx"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": {
+       "acss_debit": null,
+       "bancontact": null,
+       "billie": null,
+       "blik": null,
+       "card": {
+        "request_three_d_secure": "automatic"
+       },
+       "customer_balance": null,
+       "konbini": null,
+       "payto": null,
+       "pix": null,
+       "sepa_debit": null,
+       "upi": null,
+       "us_bank_account": null
+      },
+      "payment_method_types": null
+     },
+     "period_end": 1795528620,
+     "period_start": 1795528620,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "paid",
+     "status_transitions": {
+      "finalized_at": 1795528620,
+      "marked_uncollectible_at": null,
+      "paid_at": 1795528621,
+      "voided_at": null
+     },
+     "subtotal": 2900,
+     "subtotal_excluding_tax": 2900,
+     "test_clock": null,
+     "total": 2900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 2900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": null
+    }
+   },
+   "id": "evt_1UfKDTCz8d2UHOH92EC5tng6",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": "6a6dde23-cf8d-4812-aa00-cdcf551ae64e"
+   },
+   "type": "invoice.paid"
+  },
+  "p3_4a_checkout_launch_link": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528544,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": false,
+     "allowed_payment_method_types": null,
+     "amount_subtotal": 1900,
+     "amount_total": 1900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": "auto",
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": null,
+     "client_secret": null,
+     "collected_information": {
+      "business_name": null,
+      "individual_name": null,
+      "shipping_details": null
+     },
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795528534,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": "cus_VghbGfZBbv2gQq",
+     "customer_account": null,
+     "customer_creation": "if_required",
+     "customer_details": {
+      "address": {
+       "city": null,
+       "country": "FR",
+       "line1": null,
+       "line2": null,
+       "postal_code": null,
+       "state": null
+      },
+      "business_name": null,
+      "email": "client@exemple.invalid",
+      "individual_name": null,
+      "name": "Client Exemple",
+      "phone": null,
+      "tax_exempt": "none",
+      "tax_ids": []
+     },
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795614933,
+     "id": "cs_test_a0M2mYdAXwfoEQoYxygIB9IlByNJy4zzaTuREAP2OtBDm024j4VoW7nS6V",
+     "integration_identifier": null,
+     "invoice": "in_1UfKC9Cz8d2UHOH9axWnfZfm",
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "auto",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "lookup_key": "recette-2026-11-24-lancement-19",
+      "plan_id": "launch",
+      "price_id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "recette": "recette-2026-11-24-link-launch-sansessai"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": "plink_1UfGnLCz8d2UHOH9f6CWyzCV",
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": {
+      "id": "pmc_1UfGk3Cz8d2UHOH9rV3bihyI",
+      "parent": null
+     },
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card",
+      "klarna",
+      "link",
+      "amazon_pay"
+     ],
+     "payment_status": "paid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "complete",
+     "submit_type": "auto",
+     "subscription": "sub_1UfKCACz8d2UHOH9SYtPe4UU",
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfKCCCz8d2UHOH9eiR3U5KO",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.completed"
+  },
+  "p3_4b_checkout_essentiel_link": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528569,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": false,
+     "allowed_payment_method_types": null,
+     "amount_subtotal": 2900,
+     "amount_total": 2900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": "auto",
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": {
+      "business_name": null,
+      "individual_name": null,
+      "shipping_details": null
+     },
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795528559,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": "cus_Vghbj6sJdtufHE",
+     "customer_account": null,
+     "customer_creation": "if_required",
+     "customer_details": {
+      "address": {
+       "city": null,
+       "country": "FR",
+       "line1": null,
+       "line2": null,
+       "postal_code": null,
+       "state": null
+      },
+      "business_name": null,
+      "email": "client@exemple.invalid",
+      "individual_name": null,
+      "name": "Client Exemple",
+      "phone": null,
+      "tax_exempt": "none",
+      "tax_ids": []
+     },
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795614958,
+     "id": "cs_test_a0YM0iZtHFon0D0Dsvru3mfNsZ5EDkg9dDZdaWQmWNfMjhvdb6lqkZC5fA",
+     "integration_identifier": null,
+     "invoice": "in_1UfKCYCz8d2UHOH90KBtQv9V",
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "auto",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "lookup_key": "recette-2026-11-24-essentiel-29",
+      "plan_id": "essentiel",
+      "price_id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "recette": "recette-2026-11-24-link-essentiel-sansessai"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": "plink_1UfGnICz8d2UHOH9Scw0LWdV",
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": {
+      "id": "pmc_1UfGk3Cz8d2UHOH9rV3bihyI",
+      "parent": null
+     },
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card",
+      "klarna",
+      "link",
+      "amazon_pay"
+     ],
+     "payment_status": "paid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "complete",
+     "submit_type": "auto",
+     "subscription": "sub_1UfKCaCz8d2UHOH9OhCbaptN",
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfKCcCz8d2UHOH99iHRcmsu",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.completed"
+  },
+  "p3_f0_checkout_server_launch": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795527527,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": null,
+     "allowed_payment_method_types": [
+      "card"
+     ],
+     "amount_subtotal": 1900,
+     "amount_total": 1900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": null,
+     "branding_settings": {
+      "background_color": "#ffffff",
+      "border_style": "rounded",
+      "button_color": "#0074d4",
+      "display_name": "Exemple",
+      "font_family": "default",
+      "icon": null,
+      "logo": null
+     },
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": {
+      "business_name": null,
+      "individual_name": null,
+      "shipping_details": null
+     },
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795527484,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": "cus_VghK1HFBUVOhu3",
+     "customer_account": null,
+     "customer_creation": "always",
+     "customer_details": {
+      "address": {
+       "city": null,
+       "country": "FR",
+       "line1": null,
+       "line2": null,
+       "postal_code": null,
+       "state": null
+      },
+      "business_name": null,
+      "email": "client@exemple.invalid",
+      "individual_name": null,
+      "name": "Client Exemple",
+      "phone": null,
+      "tax_exempt": "none",
+      "tax_ids": []
+     },
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795529283,
+     "id": "cs_test_a0R255RfR0yMwXn5KoAfsuV8Luq68U6uMWAzG33TkOM7ZhH0Xxf184Ximu",
+     "integration_identifier": null,
+     "invoice": "in_1UfJvkCz8d2UHOH9hp5YkNt8",
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "fr",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "plan_id": "launch",
+      "price_id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "reservation_id": "rsv_07f04eb2eeff6e74ea",
+      "xvcache_origin": "server"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": null,
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": null,
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card"
+     ],
+     "payment_status": "paid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "complete",
+     "submit_type": null,
+     "subscription": "sub_1UfJvmCz8d2UHOH9CyRLQ0ug",
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfJvnCz8d2UHOH9OhzcaveE",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.completed"
+  },
+  "p3_f0_sub_created": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795527526,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1795527524,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795527483
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795527524,
+     "currency": "eur",
+     "customer": "cus_VghK1HFBUVOhu3",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": "pm_1UfJvjCz8d2UHOH9jtEcD4rw",
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfJvmCz8d2UHOH9CyRLQ0ug",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795527524,
+        "current_period_end": 1798119524,
+        "current_period_start": 1795527524,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghKWa5adCihR6",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 1900,
+         "amount_decimal": "1900",
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-lancement-19",
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 1900,
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfJvmCz8d2UHOH9CyRLQ0ug",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfJvmCz8d2UHOH9CyRLQ0ug"
+     },
+     "latest_invoice": "in_1UfJvkCz8d2UHOH9hp5YkNt8",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "launch",
+      "price_id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "reservation_id": "rsv_07f04eb2eeff6e74ea",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": {
+       "acss_debit": null,
+       "bancontact": null,
+       "billie": null,
+       "blik": null,
+       "card": {
+        "network": null,
+        "request_three_d_secure": "automatic"
+       },
+       "customer_balance": null,
+       "konbini": null,
+       "payto": null,
+       "pix": null,
+       "sepa_debit": null,
+       "upi": null,
+       "us_bank_account": null
+      },
+      "payment_method_types": [
+       "card"
+      ],
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": null,
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 1900,
+      "amount_decimal": "1900",
+      "billing_scheme": "per_unit",
+      "created": 1795515467,
+      "currency": "eur",
+      "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "launch",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795527524,
+     "status": "active",
+     "test_clock": null,
+     "transfer_data": null,
+     "trial_end": null,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "create_invoice"
+      }
+     },
+     "trial_start": null
+    }
+   },
+   "id": "evt_1UfJvnCz8d2UHOH9pQwclehG",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": "40a8a626-b644-4768-a2d5-1d9d4594ff8d"
+   },
+   "type": "customer.subscription.created"
+  },
+  "p3_tb_checkout_conversion": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795527916,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": null,
+     "allowed_payment_method_types": [
+      "card"
+     ],
+     "amount_subtotal": 1900,
+     "amount_total": 1900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": null,
+     "branding_settings": {
+      "background_color": "#ffffff",
+      "border_style": "rounded",
+      "button_color": "#0074d4",
+      "display_name": "Exemple",
+      "font_family": "default",
+      "icon": null,
+      "logo": null
+     },
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": {
+      "business_name": null,
+      "individual_name": null,
+      "shipping_details": null
+     },
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795527900,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": "cus_VghJ6eXLJlnsM2",
+     "customer_account": null,
+     "customer_creation": null,
+     "customer_details": {
+      "address": {
+       "city": null,
+       "country": "FR",
+       "line1": null,
+       "line2": null,
+       "postal_code": null,
+       "state": null
+      },
+      "business_name": null,
+      "email": "client@exemple.invalid",
+      "individual_name": null,
+      "name": "Client Exemple",
+      "phone": null,
+      "tax_exempt": "none",
+      "tax_ids": []
+     },
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795529699,
+     "id": "cs_test_a0jpsl5qJtlFFRhY5C2Cbj4PJuXXYPTLBCsR3CFFQbwqLc3quHz12LDRUk",
+     "integration_identifier": null,
+     "invoice": "in_1UfK21Cz8d2UHOH9X4E5sWA6",
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "fr",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "converts_subscription": "sub_1UfJutCz8d2UHOH9uq9YIDbl",
+      "plan_id": "launch",
+      "price_id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "reservation_id": "rsv_f7ba31121aa31b1501",
+      "xvcache_origin": "server"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": null,
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": null,
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card"
+     ],
+     "payment_status": "paid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "complete",
+     "submit_type": null,
+     "subscription": "sub_1UfK23Cz8d2UHOH94o1Ebqtv",
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfK24Cz8d2UHOH9qdh0rWtG",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.completed"
+  },
+  "p3_f1_expired_server_launch": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795527881,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": null,
+     "allowed_payment_method_types": [
+      "card"
+     ],
+     "amount_subtotal": 1900,
+     "amount_total": 1900,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": null,
+     "branding_settings": {
+      "background_color": "#ffffff",
+      "border_style": "rounded",
+      "button_color": "#0074d4",
+      "display_name": "Exemple",
+      "font_family": "default",
+      "icon": null,
+      "logo": null
+     },
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": null,
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795527484,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": null,
+     "customer_account": null,
+     "customer_creation": "always",
+     "customer_details": null,
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795529284,
+     "id": "cs_test_a0nawcAFbh28lU3LfPdzl2GU8eCFMonHUWgWLNYZFp1ii63nxwrBdvPLFM",
+     "integration_identifier": null,
+     "invoice": null,
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "fr",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "plan_id": "launch",
+      "price_id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "reservation_id": "rsv_2a295c596d4ce458fe",
+      "xvcache_origin": "server"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": null,
+     "payment_method_collection": "always",
+     "payment_method_configuration_details": null,
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card"
+     ],
+     "payment_status": "unpaid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "expired",
+     "submit_type": null,
+     "subscription": null,
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfK1VCz8d2UHOH9RuwXoqGo",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_bnycXT2uM3g0P9",
+    "idempotency_key": "e33dd650-ea10-4713-ad23-709e0a652cf8"
+   },
+   "type": "checkout.session.expired"
+  },
+  "p3_expired_after_completion_trial": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795529724,
+   "data": {
+    "object": {
+     "adaptive_pricing": {
+      "enabled": true
+     },
+     "after_expiration": null,
+     "allow_promotion_codes": null,
+     "allowed_payment_method_types": [
+      "card"
+     ],
+     "amount_subtotal": 0,
+     "amount_total": 0,
+     "automatic_tax": {
+      "address_collection_precision": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "billing_address_collection": null,
+     "branding_settings": {
+      "background_color": "#ffffff",
+      "border_style": "rounded",
+      "button_color": "#0074d4",
+      "display_name": "Exemple",
+      "font_family": "default",
+      "icon": null,
+      "logo": null
+     },
+     "cancel_url": "https://masked.invalid/",
+     "client_reference_id": "xvr_FIXTURE",
+     "client_secret": null,
+     "collected_information": null,
+     "consent": null,
+     "consent_collection": null,
+     "created": 1795527925,
+     "currency": "eur",
+     "currency_conversion": null,
+     "custom_fields": [],
+     "custom_text": {
+      "after_submit": null,
+      "shipping_address": null,
+      "submit": null,
+      "terms_of_service_acceptance": null
+     },
+     "customer": null,
+     "customer_account": null,
+     "customer_creation": "always",
+     "customer_details": null,
+     "customer_email": null,
+     "discounts": [],
+     "expires_at": 1795529724,
+     "id": "cs_test_a0NVXiIpQEc2YkG0DXvpWBU36MAPE26K9uVi8qhV1MfzP1nre5IKZhzWBi",
+     "integration_identifier": null,
+     "invoice": null,
+     "invoice_creation": null,
+     "livemode": false,
+     "locale": "fr",
+     "managed_payments": {
+      "enabled": false
+     },
+     "marketing_attributions": null,
+     "metadata": {
+      "plan_id": "essentiel",
+      "price_id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "xvcache_origin": "server"
+     },
+     "mode": "subscription",
+     "object": "checkout.session",
+     "origin_context": null,
+     "payment_intent": null,
+     "payment_link": null,
+     "payment_method_collection": "if_required",
+     "payment_method_configuration_details": null,
+     "payment_method_options": {
+      "card": {
+       "request_three_d_secure": "automatic"
+      }
+     },
+     "payment_method_types": [
+      "card"
+     ],
+     "payment_status": "unpaid",
+     "permissions": null,
+     "phone_number_collection": {
+      "enabled": false
+     },
+     "recovered_from": null,
+     "saved_payment_method_options": {
+      "allow_redisplay_filters": [
+       "always"
+      ],
+      "payment_method_remove": "disabled",
+      "payment_method_save": null
+     },
+     "setup_intent": null,
+     "shipping_address_collection": null,
+     "shipping_cost": null,
+     "shipping_options": [],
+     "status": "expired",
+     "submit_type": null,
+     "subscription": null,
+     "success_url": "https://masked.invalid/",
+     "total_details": {
+      "amount_discount": 0,
+      "amount_shipping": 0,
+      "amount_tax": 0
+     },
+     "ui_mode": "hosted",
+     "url": null,
+     "wallet_options": null
+    }
+   },
+   "id": "evt_1UfKVECz8d2UHOH93ZwCyQ97",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "checkout.session.expired"
+  },
+  "p3_tc4_sub_created_trial": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528726,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796738323,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528723
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528723,
+     "currency": "eur",
+     "customer": "cus_VgheH7WnhZpIAC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528723,
+        "current_period_end": 1796738323,
+        "current_period_start": 1795528723,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghepszjKxhQ9E",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKF7Cz8d2UHOH9eptzj7pf"
+     },
+     "latest_invoice": "in_1UfKF7Cz8d2UHOH91aRLV2iO",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "essentiel",
+      "recette": "recette-2026-11-24",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfKF7Cz8d2UHOH97mq6wu6a",
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528723,
+     "status": "trialing",
+     "test_clock": "clock_1UfKF5Cz8d2UHOH9RXPGuBDp",
+     "transfer_data": null,
+     "trial_end": 1796738323,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528723
+    }
+   },
+   "id": "evt_1UfKF8Cz8d2UHOH9523TyBW9",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_jiGdrzOCQkzQJh",
+    "idempotency_key": "6b8c57cf-bd13-45b9-926c-d9e2cc832e39"
+   },
+   "type": "customer.subscription.created"
+  },
+  "p3_tc4_trial_will_end": {
+   "id": "evt_1UfKFcCz8d2UHOH9K5y9BrzH",
+   "object": "event",
+   "api_version": "2026-02-25.clover",
+   "created": 1795528755,
+   "data": {
+    "object": {
+     "id": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+     "object": "subscription",
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796738323,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528723
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528723,
+     "currency": "eur",
+     "customer": "cus_VgheH7WnhZpIAC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "object": "list",
+      "data": [
+       {
+        "id": "si_VghepszjKxhQ9E",
+        "object": "subscription_item",
+        "billing_thresholds": null,
+        "created": 1795528723,
+        "current_period_end": 1796738323,
+        "current_period_start": 1795528723,
+        "current_trial": null,
+        "discounts": [],
+        "metadata": {},
+        "plan": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "plan",
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "price",
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKF7Cz8d2UHOH9eptzj7pf"
+     },
+     "latest_invoice": "in_1UfKF7Cz8d2UHOH91aRLV2iO",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "essentiel",
+      "recette": "recette-2026-11-24",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfKF7Cz8d2UHOH97mq6wu6a",
+     "pending_update": null,
+     "plan": {
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "object": "plan",
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528723,
+     "status": "trialing",
+     "test_clock": "clock_1UfKF5Cz8d2UHOH9RXPGuBDp",
+     "transfer_data": null,
+     "trial_end": 1796738323,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528723
+    }
+   },
+   "livemode": false,
+   "pending_webhooks": 0,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.trial_will_end"
+  },
+  "p3_tc4_sub_updated_card": {
+   "id": "evt_1UfKFdCz8d2UHOH961Y36nsF",
+   "object": "event",
+   "api_version": "2026-02-25.clover",
+   "created": 1795528757,
+   "data": {
+    "object": {
+     "id": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+     "object": "subscription",
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796738323,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528723
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528723,
+     "currency": "eur",
+     "customer": "cus_VgheH7WnhZpIAC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "object": "list",
+      "data": [
+       {
+        "id": "si_VghepszjKxhQ9E",
+        "object": "subscription_item",
+        "billing_thresholds": null,
+        "created": 1795528723,
+        "current_period_end": 1799416723,
+        "current_period_start": 1796738323,
+        "current_trial": null,
+        "discounts": [],
+        "metadata": {},
+        "plan": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "plan",
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "price",
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKF7Cz8d2UHOH9eptzj7pf"
+     },
+     "latest_invoice": "in_1UfKFcCz8d2UHOH9tP2zRtMR",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "essentiel",
+      "recette": "recette-2026-11-24",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfKF7Cz8d2UHOH97mq6wu6a",
+     "pending_update": null,
+     "plan": {
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "object": "plan",
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528723,
+     "status": "active",
+     "test_clock": "clock_1UfKF5Cz8d2UHOH9RXPGuBDp",
+     "transfer_data": null,
+     "trial_end": 1796738323,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528723
+    },
+    "previous_attributes": {
+     "items": {
+      "data": [
+       {
+        "id": "si_VghepszjKxhQ9E",
+        "object": "subscription_item",
+        "billing_thresholds": null,
+        "created": 1795528723,
+        "current_period_end": 1796738323,
+        "current_period_start": 1795528723,
+        "current_trial": null,
+        "discounts": [],
+        "metadata": {},
+        "plan": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "plan",
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "object": "price",
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+        "tax_rates": []
+       }
+      ]
+     },
+     "latest_invoice": "in_1UfKF7Cz8d2UHOH91aRLV2iO",
+     "status": "trialing"
+    }
+   },
+   "livemode": false,
+   "pending_webhooks": 0,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.updated"
+  },
+  "p3_tc4_invoice_created_draft": {
+   "id": "evt_1UfKFdCz8d2UHOH99UtvgvjR",
+   "object": "event",
+   "api_version": "2026-02-25.clover",
+   "created": 1795528757,
+   "data": {
+    "object": {
+     "id": "in_1UfKFcCz8d2UHOH9tP2zRtMR",
+     "object": "invoice",
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 2900,
+     "amount_overpaid": 0,
+     "amount_paid": 0,
+     "amount_remaining": 2900,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 0,
+     "attempted": false,
+     "auto_advance": true,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": 1796997523,
+     "billing_reason": "subscription_cycle",
+     "collection_method": "charge_automatically",
+     "created": 1796738323,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VgheH7WnhZpIAC",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": null,
+     "ending_balance": null,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": null,
+     "invoice_pdf": null,
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "object": "list",
+      "data": [
+       {
+        "id": "il_1UkOulCz8d2UHOH9GpyEf5yx",
+        "object": "line_item",
+        "amount": 2900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €29.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "invoice": "in_1UfKFcCz8d2UHOH9tP2zRtMR",
+        "livemode": false,
+        "metadata": {
+         "plan_id": "essentiel",
+         "recette": "recette-2026-11-24",
+         "xvcache_origin": "server"
+        },
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+          "subscription_item": "si_VghepszjKxhQ9E"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1799416723,
+         "start": 1796738323
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 2900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfKFcCz8d2UHOH9tP2zRtMR/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": 1796741923,
+     "number": null,
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "plan_id": "essentiel",
+        "recette": "recette-2026-11-24",
+        "xvcache_origin": "server"
+       },
+       "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1796738323,
+     "period_start": 1795528723,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "draft",
+     "status_transitions": {
+      "finalized_at": null,
+      "marked_uncollectible_at": null,
+      "paid_at": null,
+      "voided_at": null
+     },
+     "subtotal": 2900,
+     "subtotal_excluding_tax": 2900,
+     "test_clock": "clock_1UfKF5Cz8d2UHOH9RXPGuBDp",
+     "total": 2900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 2900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": null
+    }
+   },
+   "livemode": false,
+   "pending_webhooks": 0,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "invoice.created"
+  },
+  "p3_tc4_sub_deleted": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528793,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796738323,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528723
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": 1796738383,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": "cancellation_requested"
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528723,
+     "currency": "eur",
+     "customer": "cus_VgheH7WnhZpIAC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": 1796738383,
+     "id": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528723,
+        "current_period_end": 1799416723,
+        "current_period_start": 1796738323,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghepszjKxhQ9E",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKF7Cz8d2UHOH9eptzj7pf",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKF7Cz8d2UHOH9eptzj7pf"
+     },
+     "latest_invoice": "in_1UfKFcCz8d2UHOH9tP2zRtMR",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "essentiel",
+      "recette": "recette-2026-11-24",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfKF7Cz8d2UHOH97mq6wu6a",
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528723,
+     "status": "canceled",
+     "test_clock": "clock_1UfKF5Cz8d2UHOH9RXPGuBDp",
+     "transfer_data": null,
+     "trial_end": 1796738323,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528723
+    }
+   },
+   "id": "evt_1UfKGECz8d2UHOH9Pwc0N7V6",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_zSLBXktM33uUhA",
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.deleted"
+  },
+  "p3_temoin_sub_created": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528040,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796737634,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528034
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528034,
+     "currency": "eur",
+     "customer": "cus_VghS26QAeP1iIC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528034,
+        "current_period_end": 1796737634,
+        "current_period_start": 1795528034,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghS6KV88JtEDN",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfK42Cz8d2UHOH9d76zgVRi"
+     },
+     "latest_invoice": "in_1UfK42Cz8d2UHOH9qWrD8DbT",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "recette": "recette-2026-11-24",
+      "temoin": "delai-facture"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": null,
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528034,
+     "status": "trialing",
+     "test_clock": "clock_1UfK3yCz8d2UHOH9PhlgGDiZ",
+     "transfer_data": null,
+     "trial_end": 1796737634,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528034
+    }
+   },
+   "id": "evt_1UfK44Cz8d2UHOH9ScLZzMBw",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_iDwu07Bo3GA12O",
+    "idempotency_key": "2ef799b0-cb31-479b-8bb6-ddb030438b12"
+   },
+   "type": "customer.subscription.created"
+  },
+  "p3_temoin_trial_will_end": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528051,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796737634,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528034
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528034,
+     "currency": "eur",
+     "customer": "cus_VghS26QAeP1iIC",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528034,
+        "current_period_end": 1796737634,
+        "current_period_start": 1795528034,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VghS6KV88JtEDN",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 2900,
+         "amount_decimal": "2900",
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515465,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-essentiel-29",
+         "metadata": {
+          "plan_id": "essentiel",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 2900,
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfK42Cz8d2UHOH9d76zgVRi"
+     },
+     "latest_invoice": "in_1UfK42Cz8d2UHOH9qWrD8DbT",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "recette": "recette-2026-11-24",
+      "temoin": "delai-facture"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": null,
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 2900,
+      "amount_decimal": "2900",
+      "billing_scheme": "per_unit",
+      "created": 1795515465,
+      "currency": "eur",
+      "id": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "essentiel",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Essentiel 29 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528034,
+     "status": "trialing",
+     "test_clock": "clock_1UfK3yCz8d2UHOH9PhlgGDiZ",
+     "transfer_data": null,
+     "trial_end": 1796737634,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795528034
+    }
+   },
+   "id": "evt_1UfK4FCz8d2UHOH9UyxqipHL",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.trial_will_end"
+  },
+  "p3_temoin_invoice_created_draft": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528053,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 2900,
+     "amount_overpaid": 0,
+     "amount_paid": 0,
+     "amount_remaining": 2900,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 0,
+     "attempted": false,
+     "auto_advance": true,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": 1796996834,
+     "billing_reason": "subscription_cycle",
+     "collection_method": "charge_automatically",
+     "created": 1796737634,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VghS26QAeP1iIC",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": null,
+     "ending_balance": null,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": null,
+     "id": "in_1UfK4GCz8d2UHOH9ogU2AZaR",
+     "invoice_pdf": null,
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 2900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €29.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UkOjeCz8d2UHOH9wWlDmMb9",
+        "invoice": "in_1UfK4GCz8d2UHOH9ogU2AZaR",
+        "livemode": false,
+        "metadata": {
+         "recette": "recette-2026-11-24",
+         "temoin": "delai-facture"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+          "subscription_item": "si_VghS6KV88JtEDN"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1799416034,
+         "start": 1796737634
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "2900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 2900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfK4GCz8d2UHOH9ogU2AZaR/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": 1796741234,
+     "number": null,
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "recette": "recette-2026-11-24",
+        "temoin": "delai-facture"
+       },
+       "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1796737634,
+     "period_start": 1795528034,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "draft",
+     "status_transitions": {
+      "finalized_at": null,
+      "marked_uncollectible_at": null,
+      "paid_at": null,
+      "voided_at": null
+     },
+     "subtotal": 2900,
+     "subtotal_excluding_tax": 2900,
+     "test_clock": "clock_1UfK3yCz8d2UHOH9PhlgGDiZ",
+     "total": 2900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 2900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": null
+    }
+   },
+   "id": "evt_1UfK4HCz8d2UHOH90Yv1V9rZ",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "invoice.created"
+  },
+  "p3_temoin_invoice_paid_0": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528040,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 0,
+     "amount_overpaid": 0,
+     "amount_paid": 0,
+     "amount_remaining": 0,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 0,
+     "attempted": true,
+     "auto_advance": false,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": null,
+     "billing_reason": "subscription_create",
+     "collection_method": "charge_automatically",
+     "created": 1795528034,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VghS26QAeP1iIC",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": 1795528034,
+     "ending_balance": 0,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": "https://masked.invalid/",
+     "id": "in_1UfK42Cz8d2UHOH9qWrD8DbT",
+     "invoice_pdf": "https://masked.invalid/",
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 0,
+        "currency": "eur",
+        "description": "Free trial for 1 × recette-2026-11-24 Essentiel",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UfK3yCz8d2UHOH9cc9Coyke",
+        "invoice": "in_1UfK42Cz8d2UHOH9qWrD8DbT",
+        "livemode": false,
+        "metadata": {
+         "recette": "recette-2026-11-24",
+         "temoin": "delai-facture"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi",
+          "subscription_item": "si_VghS6KV88JtEDN"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1796737634,
+         "start": 1795528034
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnFCz8d2UHOH9Z8NL4LxY",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "0"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 0,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfK42Cz8d2UHOH9qWrD8DbT/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": null,
+     "number": "7GIU261Y-0059",
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "recette": "recette-2026-11-24",
+        "temoin": "delai-facture"
+       },
+       "subscription": "sub_1UfK42Cz8d2UHOH9d76zgVRi"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1795528034,
+     "period_start": 1795528034,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "paid",
+     "status_transitions": {
+      "finalized_at": 1795528034,
+      "marked_uncollectible_at": null,
+      "paid_at": 1795528034,
+      "voided_at": null
+     },
+     "subtotal": 0,
+     "subtotal_excluding_tax": 0,
+     "test_clock": "clock_1UfK3yCz8d2UHOH9PhlgGDiZ",
+     "total": 0,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 0,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": null
+    }
+   },
+   "id": "evt_1UfK44Cz8d2UHOH9z3r3M4XB",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_iDwu07Bo3GA12O",
+    "idempotency_key": "2ef799b0-cb31-479b-8bb6-ddb030438b12"
+   },
+   "type": "invoice.paid"
+  },
+  "p3_p1_invoice_payment_failed": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528954,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 1900,
+     "amount_overpaid": 0,
+     "amount_paid": 0,
+     "amount_remaining": 1900,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 1,
+     "attempted": true,
+     "auto_advance": true,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": null,
+     "billing_reason": "subscription_cycle",
+     "collection_method": "charge_automatically",
+     "created": 1798120887,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VghhEMnw2zQWWX",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": 1798124487,
+     "ending_balance": 0,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": "https://masked.invalid/",
+     "id": "in_1UfKIjCz8d2UHOH9PtptnkgJ",
+     "invoice_pdf": "https://masked.invalid/",
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 1900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €19.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UqCaBCz8d2UHOH9gf43SHeJ",
+        "invoice": "in_1UfKIjCz8d2UHOH9PtptnkgJ",
+        "livemode": false,
+        "metadata": {
+         "plan_id": "launch",
+         "recette": "recette-2026-11-24",
+         "xvcache_origin": "server"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfKHpCz8d2UHOH9CQ71boZj",
+          "subscription_item": "si_Vghh7PqkvZtmzm"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1800799287,
+         "start": 1798120887
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 1900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfKIjCz8d2UHOH9PtptnkgJ/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": 1798286682,
+     "number": "7GIU261Y-0070",
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "plan_id": "launch",
+        "recette": "recette-2026-11-24",
+        "xvcache_origin": "server"
+       },
+       "subscription": "sub_1UfKHpCz8d2UHOH9CQ71boZj"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1798120887,
+     "period_start": 1795528887,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "open",
+     "status_transitions": {
+      "finalized_at": 1798124487,
+      "marked_uncollectible_at": null,
+      "paid_at": null,
+      "voided_at": null
+     },
+     "subtotal": 1900,
+     "subtotal_excluding_tax": 1900,
+     "test_clock": "clock_1UfKHlCz8d2UHOH9UOEQTWT0",
+     "total": 1900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 1900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": 1798120887
+    }
+   },
+   "id": "evt_1UfKIpCz8d2UHOH9Glugdja3",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "invoice.payment_failed"
+  },
+  "p3_p1_sub_past_due": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795528954,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1795528887,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795528887
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795528887,
+     "currency": "eur",
+     "customer": "cus_VghhEMnw2zQWWX",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfKHpCz8d2UHOH9CQ71boZj",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795528887,
+        "current_period_end": 1800799287,
+        "current_period_start": 1798120887,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_Vghh7PqkvZtmzm",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 1900,
+         "amount_decimal": "1900",
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-lancement-19",
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 1900,
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfKHpCz8d2UHOH9CQ71boZj",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfKHpCz8d2UHOH9CQ71boZj"
+     },
+     "latest_invoice": "in_1UfKIjCz8d2UHOH9PtptnkgJ",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "launch",
+      "recette": "recette-2026-11-24",
+      "xvcache_origin": "server"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": null,
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 1900,
+      "amount_decimal": "1900",
+      "billing_scheme": "per_unit",
+      "created": 1795515467,
+      "currency": "eur",
+      "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "launch",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795528887,
+     "status": "past_due",
+     "test_clock": "clock_1UfKHlCz8d2UHOH9UOEQTWT0",
+     "transfer_data": null,
+     "trial_end": null,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "create_invoice"
+      }
+     },
+     "trial_start": null
+    },
+    "previous_attributes": {
+     "status": "active"
+    }
+   },
+   "id": "evt_1UfKIpCz8d2UHOH9UOupfhAl",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.updated"
+  },
+  "p2t_trial_cancel_sub_created": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795520713,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796730310,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795520710
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795520710,
+     "currency": "eur",
+     "customer": "cus_VgfUHJHI3APKyp",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795520710,
+        "current_period_end": 1796730310,
+        "current_period_start": 1795520710,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VgfU7AcJfmFbR5",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 1900,
+         "amount_decimal": "1900",
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-lancement-19",
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 1900,
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfI9sCz8d2UHOH9Y9TOwplF"
+     },
+     "latest_invoice": "in_1UfI9tCz8d2UHOH9i7zx2WZF",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "launch",
+      "recette": "recette-2026-11-24"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfI9tCz8d2UHOH9fpoxgiAn",
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 1900,
+      "amount_decimal": "1900",
+      "billing_scheme": "per_unit",
+      "created": 1795515467,
+      "currency": "eur",
+      "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "launch",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795520710,
+     "status": "trialing",
+     "test_clock": "clock_1UfI9rCz8d2UHOH9qYP6jdje",
+     "transfer_data": null,
+     "trial_end": 1796730310,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795520710
+    }
+   },
+   "id": "evt_1UfI9uCz8d2UHOH980t5dnZ9",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": "req_X78HHpCfsf2obb",
+    "idempotency_key": "d0db7fe7-3886-42e0-af46-577f97a65545"
+   },
+   "type": "customer.subscription.created"
+  },
+  "p2t_trial_cancel_trial_will_end": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795520900,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796730310,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795520710
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": null,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": null
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795520710,
+     "currency": "eur",
+     "customer": "cus_VgfUHJHI3APKyp",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": null,
+     "id": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795520710,
+        "current_period_end": 1796730310,
+        "current_period_start": 1795520710,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VgfU7AcJfmFbR5",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 1900,
+         "amount_decimal": "1900",
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-lancement-19",
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 1900,
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfI9sCz8d2UHOH9Y9TOwplF"
+     },
+     "latest_invoice": "in_1UfI9tCz8d2UHOH9i7zx2WZF",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "launch",
+      "recette": "recette-2026-11-24"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfI9tCz8d2UHOH9fpoxgiAn",
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 1900,
+      "amount_decimal": "1900",
+      "billing_scheme": "per_unit",
+      "created": 1795515467,
+      "currency": "eur",
+      "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "launch",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795520710,
+     "status": "trialing",
+     "test_clock": "clock_1UfI9rCz8d2UHOH9qYP6jdje",
+     "transfer_data": null,
+     "trial_end": 1796730310,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795520710
+    }
+   },
+   "id": "evt_1UfICvCz8d2UHOH9mz9IRuXK",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.trial_will_end"
+  },
+  "p2t_trial_cancel_sub_deleted": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795520933,
+   "data": {
+    "object": {
+     "application": null,
+     "application_fee_percent": null,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null
+     },
+     "billing_cycle_anchor": 1796730310,
+     "billing_cycle_anchor_config": null,
+     "billing_mode": {
+      "flexible": {
+       "proration_discounts": "included"
+      },
+      "type": "flexible",
+      "updated_at": 1795520710
+     },
+     "billing_thresholds": null,
+     "cancel_at": null,
+     "cancel_at_period_end": false,
+     "canceled_at": 1796730310,
+     "cancellation_details": {
+      "comment": null,
+      "feedback": null,
+      "feedback_option": null,
+      "reason": "cancellation_requested"
+     },
+     "collection_method": "charge_automatically",
+     "created": 1795520710,
+     "currency": "eur",
+     "customer": "cus_VgfUHJHI3APKyp",
+     "customer_account": null,
+     "days_until_due": null,
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "ended_at": 1796730310,
+     "id": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+     "invoice_settings": {
+      "account_tax_ids": null,
+      "custom_fields": null,
+      "description": null,
+      "footer": null,
+      "issuer": {
+       "type": "self"
+      }
+     },
+     "items": {
+      "data": [
+       {
+        "billing_thresholds": null,
+        "created": 1795520710,
+        "current_period_end": 1796730310,
+        "current_period_start": 1795520710,
+        "current_trial": null,
+        "discounts": [],
+        "id": "si_VgfU7AcJfmFbR5",
+        "metadata": {},
+        "object": "subscription_item",
+        "plan": {
+         "active": true,
+         "amount": 1900,
+         "amount_decimal": "1900",
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "interval": "month",
+         "interval_count": 1,
+         "livemode": false,
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "meter": null,
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "plan",
+         "product": "prod_Vge5wjpksSl1fU",
+         "tiers_mode": null,
+         "transform_usage": null,
+         "trial_period_days": null,
+         "usage_type": "licensed"
+        },
+        "price": {
+         "active": true,
+         "billing_scheme": "per_unit",
+         "created": 1795515467,
+         "currency": "eur",
+         "custom_unit_amount": null,
+         "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+         "livemode": false,
+         "lookup_key": "recette-2026-11-24-lancement-19",
+         "metadata": {
+          "plan_id": "launch",
+          "recette": "recette-2026-11-24"
+         },
+         "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+         "object": "price",
+         "product": "prod_Vge5wjpksSl1fU",
+         "recurring": {
+          "interval": "month",
+          "interval_count": 1,
+          "meter": null,
+          "trial_period_days": null,
+          "usage_type": "licensed"
+         },
+         "tax_behavior": "exclusive",
+         "tiers_mode": null,
+         "transform_quantity": null,
+         "type": "recurring",
+         "unit_amount": 1900,
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "subscription": "sub_1UfI9sCz8d2UHOH9Y9TOwplF",
+        "tax_rates": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/subscription_items?subscription=sub_1UfI9sCz8d2UHOH9Y9TOwplF"
+     },
+     "latest_invoice": "in_1UfI9tCz8d2UHOH9i7zx2WZF",
+     "livemode": false,
+     "managed_payments": {
+      "enabled": false
+     },
+     "metadata": {
+      "plan_id": "launch",
+      "recette": "recette-2026-11-24"
+     },
+     "next_pending_invoice_item_invoice": null,
+     "object": "subscription",
+     "on_behalf_of": null,
+     "pause_collection": null,
+     "payment_settings": {
+      "payment_method_options": null,
+      "payment_method_types": null,
+      "save_default_payment_method": "off"
+     },
+     "pending_invoice_item_interval": null,
+     "pending_setup_intent": "seti_1UfI9tCz8d2UHOH9fpoxgiAn",
+     "pending_update": null,
+     "plan": {
+      "active": true,
+      "amount": 1900,
+      "amount_decimal": "1900",
+      "billing_scheme": "per_unit",
+      "created": 1795515467,
+      "currency": "eur",
+      "id": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+      "interval": "month",
+      "interval_count": 1,
+      "livemode": false,
+      "metadata": {
+       "plan_id": "launch",
+       "recette": "recette-2026-11-24"
+      },
+      "meter": null,
+      "nickname": "recette-2026-11-24 Lancement 19 EUR HT / mois",
+      "object": "plan",
+      "product": "prod_Vge5wjpksSl1fU",
+      "tiers_mode": null,
+      "transform_usage": null,
+      "trial_period_days": null,
+      "usage_type": "licensed"
+     },
+     "quantity": 1,
+     "schedule": null,
+     "start_date": 1795520710,
+     "status": "canceled",
+     "test_clock": "clock_1UfI9rCz8d2UHOH9qYP6jdje",
+     "transfer_data": null,
+     "trial_end": 1796730310,
+     "trial_settings": {
+      "end_behavior": {
+       "billing_cycle_anchor": "now",
+       "missing_payment_method": "cancel"
+      }
+     },
+     "trial_start": 1795520710
+    }
+   },
+   "id": "evt_1UfIDRCz8d2UHOH9eWB05XoY",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "customer.subscription.deleted"
+  },
+  "p2t_trial_charged_invoice_created_draft": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795520929,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 1900,
+     "amount_overpaid": 0,
+     "amount_paid": 0,
+     "amount_remaining": 1900,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 0,
+     "attempted": false,
+     "auto_advance": true,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": 1796989534,
+     "billing_reason": "subscription_cycle",
+     "collection_method": "charge_automatically",
+     "created": 1796730334,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VgfVmusAMnbkPN",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": null,
+     "ending_balance": null,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": null,
+     "id": "in_1UfIDNCz8d2UHOH904QAj67D",
+     "invoice_pdf": null,
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 1900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €19.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UkMpuCz8d2UHOH9ym8Bh773",
+        "invoice": "in_1UfIDNCz8d2UHOH904QAj67D",
+        "livemode": false,
+        "metadata": {
+         "plan_id": "launch",
+         "recette": "recette-2026-11-24"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfIAGCz8d2UHOH9Ms36idwa",
+          "subscription_item": "si_VgfVxn2iCVLjJ6"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1799408734,
+         "start": 1796730334
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 1900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfIDNCz8d2UHOH904QAj67D/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": 1796733934,
+     "number": null,
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "plan_id": "launch",
+        "recette": "recette-2026-11-24"
+       },
+       "subscription": "sub_1UfIAGCz8d2UHOH9Ms36idwa"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1796730334,
+     "period_start": 1795520734,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "draft",
+     "status_transitions": {
+      "finalized_at": null,
+      "marked_uncollectible_at": null,
+      "paid_at": null,
+      "voided_at": null
+     },
+     "subtotal": 1900,
+     "subtotal_excluding_tax": 1900,
+     "test_clock": "clock_1UfIAECz8d2UHOH9trQsfjLb",
+     "total": 1900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 1900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": null
+    }
+   },
+   "id": "evt_1UfIDOCz8d2UHOH9NAXk1epb",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "invoice.created"
+  },
+  "p2t_trial_charged_invoice_paid_1900": {
+   "api_version": "2026-02-25.clover",
+   "created": 1795520934,
+   "data": {
+    "object": {
+     "account_country": "FR",
+     "account_name": "Client Exemple",
+     "account_tax_ids": null,
+     "amount_due": 1900,
+     "amount_overpaid": 0,
+     "amount_paid": 1900,
+     "amount_remaining": 0,
+     "amount_shipping": 0,
+     "application": null,
+     "attempt_count": 1,
+     "attempted": true,
+     "auto_advance": false,
+     "automatic_tax": {
+      "disabled_reason": null,
+      "enabled": false,
+      "liability": null,
+      "provider": null,
+      "status": null
+     },
+     "automatically_finalizes_at": null,
+     "billing_reason": "subscription_cycle",
+     "collection_method": "charge_automatically",
+     "created": 1796730334,
+     "currency": "eur",
+     "custom_fields": null,
+     "customer": "cus_VgfVmusAMnbkPN",
+     "customer_account": null,
+     "customer_address": null,
+     "customer_email": "client@exemple.invalid",
+     "customer_name": "Client Exemple",
+     "customer_phone": null,
+     "customer_shipping": null,
+     "customer_tax_exempt": "none",
+     "customer_tax_ids": [],
+     "default_payment_method": null,
+     "default_source": null,
+     "default_tax_rates": [],
+     "description": null,
+     "discounts": [],
+     "due_date": null,
+     "effective_at": 1796733934,
+     "ending_balance": 0,
+     "footer": null,
+     "from_invoice": null,
+     "hosted_invoice_url": "https://masked.invalid/",
+     "id": "in_1UfIDNCz8d2UHOH904QAj67D",
+     "invoice_pdf": "https://masked.invalid/",
+     "issuer": {
+      "type": "self"
+     },
+     "last_finalization_error": null,
+     "latest_revision": null,
+     "lines": {
+      "data": [
+       {
+        "amount": 1900,
+        "currency": "eur",
+        "description": "1 × recette-2026-11-24 Essentiel (at €19.00 / month)",
+        "discount_amounts": [],
+        "discountable": true,
+        "discounts": [],
+        "id": "il_1UkMpuCz8d2UHOH9ym8Bh773",
+        "invoice": "in_1UfIDNCz8d2UHOH904QAj67D",
+        "livemode": false,
+        "metadata": {
+         "plan_id": "launch",
+         "recette": "recette-2026-11-24"
+        },
+        "object": "line_item",
+        "parent": {
+         "invoice_item_details": null,
+         "license_fee_subscription_details": null,
+         "subscription_item_details": {
+          "invoice_item": null,
+          "proration": false,
+          "proration_details": {
+           "credited_items": null
+          },
+          "subscription": "sub_1UfIAGCz8d2UHOH9Ms36idwa",
+          "subscription_item": "si_VgfVxn2iCVLjJ6"
+         },
+         "type": "subscription_item_details"
+        },
+        "period": {
+         "end": 1799408734,
+         "start": 1796730334
+        },
+        "pretax_credit_amounts": [],
+        "pricing": {
+         "price_details": {
+          "price": "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz",
+          "product": "prod_Vge5wjpksSl1fU"
+         },
+         "type": "price_details",
+         "unit_amount_decimal": "1900"
+        },
+        "quantity": 1,
+        "quantity_decimal": "1",
+        "subtotal": 1900,
+        "taxes": []
+       }
+      ],
+      "has_more": false,
+      "object": "list",
+      "total_count": 1,
+      "url": "/v1/invoices/in_1UfIDNCz8d2UHOH904QAj67D/lines"
+     },
+     "livemode": false,
+     "metadata": {},
+     "next_payment_attempt": null,
+     "number": "7GIU261Y-0047",
+     "object": "invoice",
+     "on_behalf_of": null,
+     "parent": {
+      "quote_details": null,
+      "subscription_details": {
+       "metadata": {
+        "plan_id": "launch",
+        "recette": "recette-2026-11-24"
+       },
+       "subscription": "sub_1UfIAGCz8d2UHOH9Ms36idwa"
+      },
+      "type": "subscription_details"
+     },
+     "payment_settings": {
+      "default_mandate": null,
+      "payment_method_options": null,
+      "payment_method_types": null
+     },
+     "period_end": 1796730334,
+     "period_start": 1795520734,
+     "post_payment_credit_notes_amount": 0,
+     "pre_payment_credit_notes_amount": 0,
+     "receipt_number": null,
+     "rendering": null,
+     "shipping_cost": null,
+     "shipping_details": null,
+     "starting_balance": 0,
+     "statement_descriptor": null,
+     "status": "paid",
+     "status_transitions": {
+      "finalized_at": 1796733934,
+      "marked_uncollectible_at": null,
+      "paid_at": 1796733934,
+      "voided_at": null
+     },
+     "subtotal": 1900,
+     "subtotal_excluding_tax": 1900,
+     "test_clock": "clock_1UfIAECz8d2UHOH9trQsfjLb",
+     "total": 1900,
+     "total_discount_amounts": [],
+     "total_excluding_tax": 1900,
+     "total_pretax_credit_amounts": [],
+     "total_taxes": [],
+     "webhooks_delivered_at": 1796730334
+    }
+   },
+   "id": "evt_1UfIDTCz8d2UHOH9TD98fm2b",
+   "livemode": false,
+   "object": "event",
+   "pending_webhooks": 2,
+   "request": {
+    "id": null,
+    "idempotency_key": null
+   },
+   "type": "invoice.paid"
+  }
+ }
+}

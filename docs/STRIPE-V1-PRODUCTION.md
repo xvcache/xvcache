@@ -32,6 +32,41 @@ Ne jamais faire pointer un endpoint de test vers la production.
 - Permissions minimales : Checkout Sessions Write, Invoices Write, Subscriptions Write ; tout le reste à None (Refunds, Payment Links, Customer portal, Customers, Prices, Webhook Endpoints). Aucun remboursement automatique.
 - À vérifier par un humain dans un compte bac à sable isolé avant usage : qu'une session avec `customer` et `line_items[0][price]` passe bien avec ces seules permissions (Stripe peut exiger une lecture Customers/Prices implicite).
 
+### 2 bis. Permissions observées en recette (phase 3, Mochi, 24/11/2026 — bac à sable)
+
+Appels réellement faits par le serveur pendant toute la phase 3 (journal `P3-41-appels-serveur-stripe.txt`, 71 réponses, toutes `livemode=false`) :
+
+| Appels | Endpoint | Résultat |
+|---|---|---|
+| 59 | `POST /v1/checkout/sessions` | 200 (dont `customer` pour les conversions) |
+| 3 | `POST /v1/invoices/:id` (`auto_advance`) | 200 |
+| 3 | `POST /v1/invoices/:id/finalize` | 200 |
+| 3 | `POST /v1/invoices/:id/void` | 1 × 200, 2 × 429 (horloge de test en cours d'avance) |
+| 1 | `POST /v1/subscriptions/:id` (`cancel_at_period_end`) | 200 |
+| 4 | `DELETE /v1/subscriptions/:id` | 200 |
+
+Aucun GET, aucun appel aux endpoints Customers, Prices, Products, Refunds ni Payment Links.
+
+Permissions à cocher sur la clé restreinte :
+
+| Ressource | Permission |
+|---|---|
+| Checkout Sessions | **Write** |
+| Invoices | **Write** |
+| Subscriptions | **Write** |
+| Tout le reste (Customers, Prices, Products, Payment Links, Refunds, Charges, PaymentIntents, Webhook Endpoints…) | **None** |
+
+- **Customers et Prices : non nécessaires d'après les appels réels faits avec la sk_test du bac** (le code ne lit jamais un client ni un prix ; il ne fait que les référencer dans le POST de session). **Ce n'est PAS encore prouvé avec une vraie clé `rk_`** : la recette a tourné avec une sk_test, qui a tous les droits. Si Stripe exige une lecture de l'objet référencé, l'erreur nomme la permission manquante : n'ajouter alors que celle-là (en Read).
+- Protocole de vérification (Julien, clé restreinte du bac, serveur produit SANS dérogation, `XVCACHE_STRIPE_RESTRICTED_KEY=rk_test_…`) : 1) session de lancement ; 2) session de conversion d'essai (envoie `customer`) ; 3) session d'essai ; 4) chaîne d'arrêt sur une facture brouillon d'horloge (auto_advance, finalize, void) sans avancer l'horloge pendant ce temps ; 5) DELETE d'un abonnement d'essai. Tout doit répondre 200, sans erreur de permission.
+
+### 2 ter. Comportement du serveur (recette phase 3)
+
+- **Nouvelles tentatives des actions préventives** (void / auto_advance / finalize / stop / annulation d'essai) : un refus **429, 5xx ou réseau** n'est pas un échec. L'action reste `pending`, avec `attempts`, `next_attempt_at` et `steps_done` (la chaîne reprend à l'étape qui a échoué : pas de 2e finalize). Délais croissants : 30 s, 1 min, 2 min, 4 min, 8 min (plafond 8 min), **6 tentatives au plus** (`PREVENTIVE_RETRY`, ≈ 15 min au total, sous l'heure qui précède le prélèvement). Ensuite, ou tout de suite pour un refus non transitoire (4xx), l'action passe à un **humain** : `needs_human=true`, priorité URGENTE, alerte « retries exhausted » ou « Stripe refused it … a human must do it now ». Le serveur relance les actions dues toutes les 15 s (`preventiveRetryIntervalMs`).
+- **Argent encaissé puis rejeté** (prix inconnu, montant, devise, plan_mismatch, prix d'abonnement différent, table de prix absente, offre non vendue, récurrence/conditions du prix changées sur un abonnement actif…) : aucune clé, mais **toujours** une action humaine URGENTE `refund_and_cancel` (raison `payment_rejected`, champ `rejected_reason`), alertée, jamais exécutée automatiquement. Une seule action par abonnement, même si l'événement est rejoué. Exception : `livemode_mismatch` (le serveur ne peut pas agir sur l'autre compte) — seulement journalisé.
+- **Objets créés hors XVcache sur le même compte** (abonnement, session ou facture sans métadonnée XVcache — `xvcache_origin`, `plan_id` XVcache, `price_id` — ni référence `xvr_`, et inconnus du serveur) : ignorés, réponse 200 `ignored: "not_xvcache"`, et journalisés. Limite : de l'argent encaissé sur un tel objet n'est pas suivi par XVcache.
+- **Liens de paiement du lancement** : le serveur ne crée plus d'action « désactiver / réactiver le Payment Link » (ventes par sessions serveur uniquement). Le lien historique reste à désactiver à la main (section 5).
+- `/checkout/done` et `/checkout/cancel` répondent par une page simple en français (aucune donnée de la session affichée).
+
 ## 3. Prix (configuration, pas de code)
 - Table de prix (`XVCACHE_STRIPE_PRICE_TABLE` ou `_JSON`) : une ligne par offre, `amount`, `currency: "eur"`, `interval: "month"`.
 - Bac à sable recette : Essentiel 29 € = `price_1UfGnFCz8d2UHOH9Z8NL4LxY`, lancement 19 € = `price_1UfGnHCz8d2UHOH9ZH4Lo7Kz`. Production : prix live équivalents, créés par un humain.

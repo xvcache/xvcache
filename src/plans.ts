@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS } from "./v1-rules.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -291,9 +291,9 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   }
   const quote = (input.consent_quote ?? "").trim();
   if (input.human_confirmed !== true || !quote) {
-    return toolError("CONSENT_REQUIRED", "The human has not explicitly agreed to pay yet.", true,
+    return toolError("CONSENT_REQUIRED", CONSENT_REQUIRED_TEXTS.upgrade.en, true,
       "Show consent_prompt to the human once and wait for yes/no. This is the only question of the flow. If yes, call request_upgrade with human_confirmed=true and consent_quote set to the human's exact words.",
-      { consent_prompt: pres.consent_prompt, message_markdown: pres.message_markdown, lang: pres.lang });
+      { consent_prompt: pres.consent_prompt, message_markdown: pres.message_markdown, lang: pres.lang, ...consentRequiredMessage("upgrade", pres.lang) });
   }
   const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt };
   const billing = deps.billing ?? DISABLED_BILLING;

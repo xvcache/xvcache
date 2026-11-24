@@ -57,7 +57,14 @@ export async function runOperatorCommand(argv: string[], store: SubscriptionStor
       const r = await store.reissueKey(ref);
       if (!r.ok) { io.err(`reissue: ${r.error}\n`); return 1; }
       // Never prints the key nor the link token: ids, masked email and expiry only.
-      io.out(JSON.stringify({ ok: true, id: r.id, previous: r.previous, sent_to: r.masked_email, link_expires_at: r.delivery?.expires_at, seat: "unchanged" }) + "\n");
+      if (!r.email_configured) {
+        // Recette phase 3: the CLI usually runs without the key email settings. The new key is valid now (the old one is
+        // not); its one-time link is queued and sent by the running server (with XVCACHE_KEY_EMAIL) when it resumes its queue.
+        io.err(`Warning: key email is not configured in this process (XVCACHE_KEY_EMAIL / SMTP settings). The new key ${r.id} is active and the old one ${r.previous} no longer works. `
+          + `Its one-time link is queued (mis en file) for ${r.masked_email} and will be sent by the server that has key email configured, when it (re)starts or resumes its queue; the link expires at ${r.delivery.expires_at}. `
+          + `Check that the server has key email configured, otherwise the customer will not receive it.\n`);
+      }
+      io.out(JSON.stringify({ ok: true, id: r.id, previous: r.previous, sent_to: r.masked_email, link_expires_at: r.delivery.expires_at, seat: "unchanged", queued: true, email_configured: r.email_configured }) + "\n");
       return 0;
     }
     if (cmd === "--billing-actions") {

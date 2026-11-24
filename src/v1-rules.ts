@@ -196,3 +196,43 @@ export const LAUNCH_AVAILABILITY_TEXTS: Readonly<Record<"en" | "fr", string>> = 
 export function launchAvailabilityText(lang: string): string {
   return lang === "fr" ? LAUNCH_AVAILABILITY_TEXTS.fr : LAUNCH_AVAILABILITY_TEXTS.en;
 }
+
+/**
+ * Recette phase 3 (Mochi, 24/11/2026), écart 2: a preventive Stripe call (stop / finalize / void / cancel) answered 429 or
+ * 5xx is retried with growing delays, BOUNDED, then handed to a human as URGENT. Delays: 30 s, 1, 2, 4, 8 min (about
+ * 15 min in total, well inside the ~60 min Stripe leaves between invoice.created and the automatic charge).
+ */
+export const PREVENTIVE_RETRY = Object.freeze({ maxAttempts: 6, firstDelayMs: 30_000, factor: 2, maxDelayMs: 8 * 60_000 });
+/** Delay before attempt n+1, after the n-th failed attempt (n ≥ 1). */
+export function preventiveRetryDelayMs(failedAttempts: number): number {
+  return Math.min(PREVENTIVE_RETRY.firstDelayMs * PREVENTIVE_RETRY.factor ** Math.max(0, failedAttempts - 1), PREVENTIVE_RETRY.maxDelayMs);
+}
+
+/** CONSENT_REQUIRED messages (fr/en). DRAFT — to be reviewed by Sophie. */
+export const CONSENT_REQUIRED_TEXTS = Object.freeze({
+  upgrade: {
+    fr: "La personne n'a pas encore donné son accord explicite pour payer.",
+    en: "The human has not explicitly agreed to pay yet.",
+  },
+  essentiel: {
+    fr: "Un accord explicite pour l'offre Essentiel à 29 € HT par mois est nécessaire.",
+    en: "Explicit consent to Essentiel at €29 excl. VAT / month is required.",
+  },
+});
+
+/** Pages shown by the server at the end of a Stripe Checkout (success_url / cancel_url). DRAFT — to be reviewed by Sophie. */
+/** CONSENT_REQUIRED message fields in the human's language (fr when fr, English otherwise; message_en always kept). */
+export function consentRequiredMessage(kind: "upgrade" | "essentiel", lang: string | undefined): { message_localized: string; message_lang: "fr" | "en"; message_en: string } {
+  const t = CONSENT_REQUIRED_TEXTS[kind];
+  const fr = (lang ?? "").toLowerCase().startsWith("fr");
+  return { message_localized: fr ? t.fr : t.en, message_lang: fr ? "fr" : "en", message_en: t.en };
+}
+
+export const CHECKOUT_RETURN_PAGES = Object.freeze({
+  done: {
+    fr: { title: "Merci, c'est enregistré", body: "Stripe nous transmet la confirmation. Votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." },
+  },
+  cancel: {
+    fr: { title: "Paiement non effectué", body: "Aucun paiement n'a été effectué. Vous pouvez fermer cette page ; pour reprendre, demandez-le de nouveau à votre assistant." },
+  },
+});

@@ -11,10 +11,10 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, consentRequiredMessage } from "./v1-rules.js";
 import { isServerBilling } from "./server-checkout.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -60,7 +60,20 @@ export type RemoteOptions = {
    * the actions that prevent a charge on a trial; the server sessions themselves go through `billing` (serverCheckoutBilling).
    */
   stripeServerApi?: StripeServerApi;
+  /**
+   * Recette phase 3 (écart 2): how often the preventive actions refused with 429 / 5xx are retried (growing, bounded
+   * delays per action, see PREVENTIVE_RETRY). Default 15 s; 0 = no timer (tests call retryPreventiveActions).
+   */
+  preventiveRetryIntervalMs?: number;
 };
+
+function checkoutReturnPage(which: "done" | "cancel"): string {
+  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const p = CHECKOUT_RETURN_PAGES[which].fr;
+  return `<!doctype html>\n<html lang="fr">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>XVcache — ${esc(p.title)}</title>`
+    + `<style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#222}</style></head>\n`
+    + `<body><h1>${esc(p.title)}</h1><p>${esc(p.body)}</p></body>\n</html>\n`;
+}
 
 
 export const HASH_RE = /^[0-9a-fA-F]{64}$/;
@@ -415,7 +428,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       if ("code" in a) return err(a);
       const c = choice ?? "launch";
       if (c === "essentiel" && !(human_confirmed === true && (consent_quote ?? "").trim())) {
-        return err(toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge."));
+        return err(toolError("CONSENT_REQUIRED", "Explicit consent to Essentiel at €29 excl. VAT / month is required.", false, "Ask the human once whether they accept €29 excl. VAT / month; call again with human_confirmed=true and their words in consent_quote. Without consent the trial ends with no charge.", consentRequiredMessage("essentiel", a.default_lang)));
       }
       const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}) });
       if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
@@ -574,6 +587,12 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           await handleKeyPage(req, res, url.pathname.slice(KEY_PAGE_PREFIX.length), opts.store, `${baseUrl}/mcp`);
           return;
         }
+        if (req.method === "GET" && (url.pathname === "/checkout/done" || url.pathname === "/checkout/cancel")) {
+          // Recette phase 3: Stripe's success / cancel return pages. Nothing from the query string is used or echoed.
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" })
+            .end(checkoutReturnPage(url.pathname === "/checkout/done" ? "done" : "cancel"));
+          return;
+        }
         if (url.pathname !== "/mcp") { res.writeHead(404).end(); return; }
         // Arbitrage (f): a key is never accepted in a URL (it would end up in logs, histories, prompts). Refused, not used.
         for (const [k, v] of url.searchParams) {
@@ -599,7 +618,15 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     })();
   };
 
-  return { handler, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => opts.witness.close() };
+  const retryEvery = opts.preventiveRetryIntervalMs ?? 15_000;
+  const retryTimer = opts.stripeServerApi && retryEvery > 0
+    ? setInterval(() => {
+      retryPreventiveActions({ store: opts.store, stripeServerApi: opts.stripeServerApi!, log: opts.billingLog, onOperatorAlert: opts.onOperatorAlert })
+        .catch((e) => process.stderr.write(`xvcache-billing preventive retry error: ${e instanceof Error ? e.message : String(e)}\n`));
+    }, retryEvery)
+    : undefined;
+  retryTimer?.unref?.();
+  return { handler, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); opts.witness.close(); } };
 }
 
 /** Start the remote server on host:port (port 0 = any free port). */

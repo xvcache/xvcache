@@ -254,7 +254,7 @@ test("D1/Oracle 1: request_upgrade availability check is atomic — 10 concurren
   } finally { await y.srv.close(); }
 });
 
-test("D1/Oracle 1: when the 50th seat is taken, an URGENT 'deactivate launch payment link' action is queued (never automatic by default); a seat freed at the effective end queues the reactivation", async () => {
+test("D1/Oracle 1 — revised by recette phase 3 (écart 4): when the 50th seat is taken or freed, NO launch Payment Link action is queued any more (sales go through server sessions; the seat check refuses the 51st)", async () => {
   const calls: string[] = [];
   const actions: StripeBillingActions = {
     async stopFutureCharges(a) { calls.push(`stop:${a.subscription}`); },
@@ -268,15 +268,12 @@ test("D1/Oracle 1: when the 50th seat is taken, an URGENT 'deactivate launch pay
     const p = await pairing(x.store);
     await post(x.hook, paidLaunchCheckout(p.ref, "sub_last"));
     let acts = await x.store.operatorActions();
-    const deact = acts.find((a) => a.kind === "deactivate_launch_payment_link");
-    assert.ok(deact, JSON.stringify(acts));
-    assert.equal(deact!.priority, "urgent");
-    assert.ok(deact!.due_before && deact!.owner);
-    assert.equal(calls.length, 0, "BILLING_ACTIONS_AUTOMATIC=false: nothing is executed");
-    assert.ok(x.alerts.some((a) => /deactivate_launch_payment_link/.test(a)));
+    assert.ok(!acts.some((a) => /launch_payment_link/.test(a.kind)), JSON.stringify(acts));
+    assert.ok(!x.alerts.some((a) => /launch_payment_link/.test(a)));
     await post(x.hook, withSub("l1_sub_deleted", "sub_last"));
     acts = await x.store.operatorActions();
-    assert.ok(acts.some((a) => a.kind === "reactivate_launch_payment_link"));
+    assert.ok(!acts.some((a) => /launch_payment_link/.test(a.kind)), JSON.stringify(acts));
+    assert.equal(calls.length, 0);
   } finally { await x.srv.close(); }
 });
 
