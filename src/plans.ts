@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage } from "./v1-rules.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import { redactStripeSecrets } from "./stripe-key-config.js";
 
@@ -284,7 +284,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
    * Julien 16h23: a trial is created DIRECTLY by the API, born with its cancellation at J+14 (no Checkout page). The key
    * link is delivered by the caller (never returned here).
    */
-  createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled"; permission_denied?: true }>;
+  createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled"; permission_denied?: true; /** correctifs rk_test */ customer_kept?: true }>;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
@@ -352,13 +352,17 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
         "Tell the human in one sentence that the trial cannot start right now and that nothing was created or charged.", { checkout_url: null, consent, ...localizedMessage(TRIAL_NOT_CREATED_TEXTS, pres.lang) });
     }
     if (out.state === "pending") {
-      return toolError("TRIAL_PENDING", "Stripe has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).", true,
+      return toolError("TRIAL_PENDING", TRIAL_PENDING_TEXTS.en, true,
         "Tell the human in one sentence that the trial is being set up and that, once it starts, the access key arrives by email (one-time link); nothing is charged. Call get_subscription(pairing_code) in about a minute. Do not call request_upgrade again.",
-        { checkout_url: null, pairing_code, consent, trial: true });
+        { checkout_url: null, pairing_code, consent, trial: true, ...localizedMessage(TRIAL_PENDING_TEXTS, pres.lang) });
     }
     if (out.state !== "created") {
-      return toolError("BILLING_UNAVAILABLE", TRIAL_NOT_CREATED_TEXTS.en, false,
-        "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent, ...localizedMessage(TRIAL_NOT_CREATED_TEXTS, pres.lang),
+      // Correctifs rk_test: when Stripe already created the customer record, « nothing was created » would be false.
+      const kept = "customer_kept" in out && out.customer_kept === true;
+      const texts = kept ? TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS : TRIAL_NOT_CREATED_TEXTS;
+      return toolError("BILLING_UNAVAILABLE", texts.en, false,
+        kept ? "Tell the human in one sentence that the trial cannot start right now: no subscription and no key were created and nothing was charged; only a customer record without any payment method exists at Stripe and it will be reused if they try again later."
+          : "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent, ...localizedMessage(texts, pres.lang),
           ...("permission_denied" in out && out.permission_denied ? { stripe_error: "STRIPE_PERMISSION_DENIED" } : {}) });
     }
     const masked = out.masked_email ?? "";

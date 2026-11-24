@@ -196,6 +196,10 @@ export type TrialCreationRecord = {
   id: string; pairing_hash: string; idempotency_key: string; trial_ref: string; plan_id: string; price_id: string; lang: string; email?: string;
   state: "pending" | "created" | "failed" | "refused_unscheduled" | "unconfirmed";
   created_at: string; attempts: number; last_error?: string; customer?: string; subscription?: string; done_at?: string;
+  /** Correctifs rk_test: hash of the normalized email (the email itself is erased at the end): finds this person's customer. */
+  email_hash?: string;
+  /** Correctifs rk_test: the customer was taken over from this earlier intent / by this later intent (same person). */
+  customer_reused_from?: string; customer_reused_by?: string;
 };
 
 type StripeSubState = { status: SubscriptionStatus; at: number; customer?: string; /** price ids of the subscription items (from customer.subscription.*) */ price_ids?: string[];
@@ -230,7 +234,9 @@ export type OperatorActionKind =
   | "reactivate_launch_payment_link"
   | "send_key_link"
   /** Julien 17h27: Stripe answered 403 — the restricted key lacks a permission (one action per endpoint, deduplicated). */
-  | "fix_stripe_permission";
+  | "fix_stripe_permission"
+  /** Correctifs rk_test: a Stripe customer created by a trial creation that then failed for good (no subscription, no card). */
+  | "stripe_orphan_customer";
 export type OperatorAction = {
   id: string;
   at: string;
@@ -246,7 +252,9 @@ export type OperatorAction = {
     /** Recette phase 3 (9d): money collected on a checkout / subscription the price check rejected. */
     | "payment_rejected"
     /** Julien 17h27: STRIPE_PERMISSION_DENIED (HTTP 403) with the restricted key. */
-    | "stripe_permission_denied";
+    | "stripe_permission_denied"
+    /** Correctifs rk_test: customer left without subscription by a failed trial creation (kept, reused, never auto-deleted). */
+    | "stripe_orphan_customer";
   priority: "urgent" | "high" | "normal";
   owner: string;
   /** Deadline: for trial_end_seats_full, the END OF THE TRIAL (after it Stripe charges automatically). */
@@ -281,6 +289,12 @@ export type OperatorAction = {
   endpoint?: string;
   /** fix_stripe_permission: how many requests Stripe refused since the action was opened (no new action, no new alert). */
   occurrences?: number;
+  /**
+   * fix_stripe_permission (correctifs rk_test): Stripe customers created just before the refusal (step 0 passed, step 1 refused):
+   * no subscription, no payment method, nothing charged. Kept and reused on the next attempt of the same person; never
+   * deleted automatically. Removed from this list once reused by a created trial.
+   */
+  orphan_customers?: string[];
   /** Retries exhausted or non-transient error: a human must do it now (urgent); the server no longer calls Stripe. */
   needs_human?: boolean;
 };
@@ -454,6 +468,11 @@ export type SubscriptionView = {
   api_key: null;
 };
 
+/** Correctifs rk_test: stable hash of a normalized email (to find the same person's Stripe customer; the email is not kept). */
+export function trialEmailHash(email: string): string {
+  return hashSecret("trial-email:" + email.trim().toLowerCase());
+}
+
 export class SubscriptionStore {
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -539,12 +558,18 @@ export class SubscriptionStore {
    * Julien 17h27: Stripe refused a request for lack of permission (403) — ONE open human action per endpoint (deduplicated,
    * priority high, never retried by the server). `created` tells the caller whether to alert (first time only).
    */
-  recordStripePermissionDenied(o: { method: string; path: string; subscription?: string }): Promise<{ action: OperatorAction; created: boolean }> {
+  recordStripePermissionDenied(o: { method: string; path: string; subscription?: string; /** correctifs rk_test */ orphan_customer?: string }): Promise<{ action: OperatorAction; created: boolean }> {
     return this.tx((data) => {
       const endpoint = `${o.method} ${o.path}`;
+      const orphan = o.orphan_customer && /^cus_[A-Za-z0-9]+$/.test(o.orphan_customer) ? o.orphan_customer : undefined;
       const open = (data.operator_actions ?? []).find((x) => x.kind === "fix_stripe_permission" && x.endpoint === endpoint && (x.status === "pending" || x.status === "in_progress"));
-      if (open) { open.occurrences = (open.occurrences ?? 1) + 1; return { action: { ...open }, created: false }; }
+      if (open) {
+        open.occurrences = (open.occurrences ?? 1) + 1;
+        if (orphan && !(open.orphan_customers ?? []).includes(orphan)) (open.orphan_customers ??= []).push(orphan);
+        return { action: { ...open }, created: false };
+      }
       const a = this.pushAction(data, { kind: "fix_stripe_permission", reason: "stripe_permission_denied", priority: "high", needs_human: true, endpoint, occurrences: 1,
+        ...(orphan ? { orphan_customers: [orphan] } : {}),
         options: ["check the restricted key permissions in the Stripe Dashboard (Developers → API keys), never paste the key anywhere", "if the endpoint is out of the V1 scope, keep it refused and report the call"],
         event_id: `stripe_permission:${endpoint}`, ...(o.subscription ? { subscription: o.subscription } : {}) });
       return { action: { ...a }, created: true };
@@ -650,6 +675,18 @@ export class SubscriptionStore {
     return this.tx((data) => !!data.xvcache_marks?.[id], false);
   }
 
+  /** Correctifs rk_test (point B): language of the client behind a pairing code or a key (read only), to localize errors. */
+  clientLang(q: { pairing_code?: string; api_key?: string | null }): Promise<string | undefined> {
+    return this.tx((data) => {
+      if (q.pairing_code) {
+        const p = data.pairings.find((x) => x.code_hash === hashSecret(q.pairing_code!.trim()));
+        if (p) return p.lang;
+      }
+      if (q.api_key) return data.subscriptions.find((s) => s.key_hash === hashSecret(q.api_key!.trim()))?.default_lang;
+      return undefined;
+    }, false);
+  }
+
   /** Julien 16h23: all trial creations (copies, without the email). */
   trialCreations(): Promise<TrialCreationRecord[]> {
     return this.tx((data) => Object.values(data.trial_creations ?? {}).map((c) => { const { email: _e, ...rest } = c; return { ...rest }; }), false);
@@ -669,25 +706,42 @@ export class SubscriptionStore {
       const c: TrialCreationRecord = {
         id: "tc_" + randomBytes(8).toString("hex"), pairing_hash: code_hash, idempotency_key: "xvtrial_" + randomBytes(16).toString("hex"),
         trial_ref: checkoutRefFromCodeHash(code_hash), plan_id: p.plan_id, price_id: o.price_id, lang: p.lang, email: o.email.trim(),
-        state: "pending", created_at: this.now().toISOString(), attempts: 0,
+        state: "pending", created_at: this.now().toISOString(), attempts: 0, email_hash: trialEmailHash(o.email),
       };
+      // Correctifs rk_test: an earlier attempt of the SAME person left a Stripe customer without subscription → reuse it
+      // (same customer, never a duplicate). Never another person's customer (email hash), never one already taken over.
+      const prior = Object.values(data.trial_creations ?? {}).filter((x) => x.email_hash === c.email_hash && x.customer && !x.subscription
+        && !x.customer_reused_by && (x.state === "failed")).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
+      if (prior) { c.customer = prior.customer; c.customer_reused_from = prior.id; prior.customer_reused_by = c.id; }
       (data.trial_creations ??= {})[c.id] = c;
       return { ...c };
     });
   }
 
   /** A failed attempt: transient (network, 429, 5xx, response lost) stays pending for a replay with the same key; else failed. */
-  failTrialCreation(id: string, o: { transient: boolean; error: string }): Promise<TrialCreationRecord | undefined> {
+  failTrialCreation(id: string, o: { transient: boolean; error: string; /** customer Stripe created before the failure */ customer?: string;
+    /** the failure is a 403: the orphan customer goes on the fix_stripe_permission action instead of its own action */ permission?: boolean }): Promise<(TrialCreationRecord & { orphan_action?: OperatorAction }) | undefined> {
     return this.tx((data) => {
       const c = data.trial_creations?.[id];
       if (!c || c.state !== "pending") return c ? { ...c } : undefined;
       c.attempts++; c.last_error = o.error.slice(0, 200);
+      // Correctifs rk_test: remember the customer Stripe already created (replay / next attempt reuse it; never deleted).
+      if (o.customer && /^cus_[A-Za-z0-9]+$/.test(o.customer)) c.customer = o.customer;
+      let orphan_action: OperatorAction | undefined;
       if (!o.transient) {
         c.state = "failed"; c.done_at = this.now().toISOString(); delete c.email;
         const p = data.pairings.find((x) => x.code_hash === c.pairing_hash);
         if (p && p.state === "pending") p.state = "refused";
+        if (c.customer && !c.subscription && !o.permission) {
+          const open = (data.operator_actions ?? []).find((x) => x.kind === "stripe_orphan_customer" && x.customer === c.customer && (x.status === "pending" || x.status === "in_progress"));
+          if (!open) orphan_action = { ...this.pushAction(data, { kind: "stripe_orphan_customer", reason: "stripe_orphan_customer", priority: "normal", needs_human: true, customer: c.customer,
+            options: ["nothing to do for money: no subscription, no payment method, nothing can be charged",
+              "the customer is kept and reused automatically if the same person tries the trial again (same customer, no duplicate)",
+              "once the cause is fixed, a human MAY delete it in the Stripe Dashboard; the server never deletes it"],
+            event_id: `trial_creation:${id}:orphan_customer` }) };
+        }
       }
-      return { ...c };
+      return { ...c, ...(orphan_action ? { orphan_action } : {}) };
     });
   }
 
@@ -727,6 +781,13 @@ export class SubscriptionStore {
         return { ok: false as const, operator_actions: [{ ...a }] };
       }
       c.state = "created";
+      // Correctifs rk_test: this customer is no longer an orphan (reused by a created trial).
+      for (const x of data.operator_actions ?? []) {
+        if (x.kind === "fix_stripe_permission" && x.orphan_customers?.includes(res.customer)) x.orphan_customers = x.orphan_customers.filter((k) => k !== res.customer);
+        if (x.kind === "stripe_orphan_customer" && x.customer === res.customer && (x.status === "pending" || x.status === "in_progress")) {
+          x.status = "executed"; x.done_at = nowIso; x.closed_by = "customer_reused";
+        }
+      }
       // Post-recette f20104a (C1bis): the local state is dated by STRIPE (subscription created), never by the replay time, so
       // events created after the subscription (deleted, « Ne pas annuler »…) are never judged stale.
       subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? res.created ?? 0, customer: res.customer,

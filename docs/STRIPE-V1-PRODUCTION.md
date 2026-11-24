@@ -286,6 +286,56 @@ Clé rk_test créée et saisie par Julien. `XVCACHE_STRIPE_RESTRICTED_KEY` est s
 8. **Langue** : LAUNCH_SEATS_FULL (lancement complet, et conversion de lancement complète) et vente fermée (R3 sans clé), en fr puis en en. Attendu : `message_localized` dans la langue du client, `message_en` conservé.
 9. **Invoices: Write** (section 2 undecies, condition b) : essai, « Ne pas annuler », carte, avance jusqu'à la facture brouillon de fin d'essai, puis **DELETE seul** de l'abonnement pendant l'heure du brouillon. Relever si la facture est encore finalisée ou prélevée. Ce résultat décide si Invoices: Write peut être retiré.
 
+### 2 terdecies. Correctifs après la recette rk_test de 874dfee (Mochi 24/11 18h06)
+
+**A. Un vrai 403 sur la 2e étape de création d'un essai (POST /v1/subscriptions)**
+
+Forme relevée en recette : `403`, `type: invalid_request_error`, `code: more_permissions_required`, message « Permission denied. The provided key 'rk_test_...xxxx' does not have the required permissions… Enabling Subscriptions Write ('subscription_write')… ».
+
+Le défaut : l'exécuteur ré-emballait l'erreur de l'étape 1 en `StripeApiError` simple. Le type `StripePermissionError` se perdait, si bien qu'il n'y avait ni action, ni alerte, ni `stripe_error`.
+
+Correctif :
+- **Type conservé.** L'étape 1 relance une `StripePermissionError` (étape 1, `stripeCode` = `more_permissions_required`), sans aucune relance. Le client renvoyé reçoit `stripe_error: "STRIPE_PERMISSION_DENIED"`, non relançable.
+- **Une seule action `fix_stripe_permission` par endpoint** (`POST /v1/subscriptions`), comme pour les autres 403 : les occurrences s'incrémentent, une seule alerte part. Le message de Stripe contient les 4 derniers caractères de la clé : il n'est jamais recopié, et l'expurgation couvre désormais `rk_test_...xxxx` et `rk_test_***xxxx`.
+- **Client orphelin** (un `cus_…` créé à l'étape 0, sans abonnement, sans moyen de paiement, rien de prélevable) :
+  - il est **mémorisé** sur l'intention d'essai et **réutilisé** au rejeu et au nouvel essai de la même personne (même e-mail, comparé par empreinte) : aucun nouveau `POST /v1/customers`, donc jamais de doublon ;
+  - il est listé dans `orphan_customers` de l'action de permission et nommé dans l'alerte ;
+  - il sort de la liste dès qu'un essai est créé avec lui ;
+  - il n'est **jamais supprimé automatiquement**.
+- **Autre refus définitif à l'étape 1** (par exemple un 400) : une action `stripe_orphan_customer` claire est ouverte (priorité normale, « client Stripe orphelin cus_… », aucune suppression automatique). Elle se ferme d'elle-même (`customer_reused`) quand la même personne réessaie avec succès.
+- **Texte au client vrai.** Si une fiche client existe, la réponse utilise `TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS` : aucun abonnement ni clé, rien de prélevé, une fiche client sans moyen de paiement conservée et réutilisée. « Rien n'a été créé » ne reste que lorsque Stripe n'a vraiment rien créé (403 dès `POST /v1/customers`).
+- **Exemple réel de la recette** : `cus_VgkZyyIxT1bkcF` et `cus_Vgke8Zn3A5Zp4n` (bac à sable) sont des clients orphelins de ce type, créés avant ce correctif. Le serveur de recette ne les connaît pas ; un humain peut les laisser (aucun argent en jeu) ou les supprimer dans le Dashboard.
+
+**B. Langue** (textes À VALIDER PAR SOPHIE)
+- `TRIAL_PENDING_TEXTS` : fr / en, `message_en` conservé.
+- `TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS` : voir A.
+- `CLIENT_ERROR_TEXTS` : version française de **tous** les autres messages d'erreur client restés en anglais seul. Elle est appliquée à la réponse par `localizeClientError`, selon la langue de la conversation, du code de suivi ou de la clé :
+  - PAYMENT_REQUIRED, INVALID_KEY, ACCESS_ENDED ;
+  - HASH_INVALID, LABEL_INVALID, TSA_UNAVAILABLE ;
+  - KEY_EMAIL_UNAVAILABLE, KEY_ALREADY_REVEALED ;
+  - RATE_LIMITED (essais, liens) ;
+  - PAIRING_EXPIRED, NOT_IN_TRIAL, NOT_PAID_YET ;
+  - TRIAL_REFUSED, CHECKOUT_REFUSED ;
+  - PROOF_NOT_FOUND, PROOF_INVALID ;
+  - PLAN_UNKNOWN, et BILLING_UNAVAILABLE de Checkout.
+
+  Un test statique vérifie que chaque `toolError` client a sa version française.
+
+**Refus de permission fiable pour Mochi (cas 3 de 2 duodecies)**
+
+`POST /v1/refunds` n'est pas un bon test. Il a répondu 400 et non 403 : la clé de la recette semble porter un droit sur les remboursements, ce qui est à corriger dans le Dashboard. Et un 400 ou un 404 « métier » ne prouve rien sur la permission.
+
+Pour prouver le refus de permission, utiliser un endpoint **hors du périmètre de la clé**, en lecture seule, sans effet et sans argent : **`GET /v1/webhook_endpoints?limit=1`**. Avec cette clé, il a déjà répondu 403 en P5-04, et le droit Webhooks n'est jamais à cocher pour XVcache. Alternatives : `GET /v1/events?limit=1` (403 aussi en P5-04) ou `GET /v1/balance`. Attendu : `403 more_permissions_required` sur un appel unique. Ensuite, à faire par Julien : retirer tout droit de remboursement puis vérifier que `POST /v1/refunds` répond lui aussi 403.
+
+Variante côté produit (celle qui compte) : décocher temporairement **Subscriptions Write**, lancer un essai, puis vérifier :
+- 403 réel sur `POST /v1/subscriptions` ;
+- `STRIPE_PERMISSION_DENIED` au client, avec le texte « fiche client conservée » ;
+- une seule action, avec `orphan_customers` ;
+- une seule alerte ;
+- un 2e essai de la même personne ne crée pas de 2e client.
+
+Recocher ensuite le droit, et un 3e essai démarre avec **le même client**.
+
 ### 2 nonies. Protocole de recette pour Mochi (bac à sable dédié + horloge de test Stripe)
 
 **Révisé pour Julien 16h23** : avec la `sk_test` existante du bac à sable, **dans une préproduction isolée uniquement** (serveur local de la branche, jamais `mcp.xvcache.com` ni le VPS). La vérification des permissions minimales avec une `rk_` reste **obligatoire avant la production** (section 2). Les cas R1 à R4 ci-dessous valent pour les essais anciens ; les cas C1 et C2 couvrent les essais créés par l'API.

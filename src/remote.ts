@@ -11,7 +11,7 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
@@ -93,8 +93,9 @@ type Result = { isError?: boolean; content: Content[] };
 function json(v: unknown): Result {
   return { content: [{ type: "text", text: JSON.stringify(v, null, 2) }] };
 }
-function err(e: ToolError): Result {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(e, null, 2) }] };
+/** Correctifs rk_test (point B): every error goes out in the client's language when known (fr / en; message_en kept). */
+function err(e: ToolError, lang?: string): Result {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(localizeClientError(e, lang), null, 2) }] };
 }
 
 const LANG_DESC = `Language of the conversation, one of ${EU_LANGS.join(", ")} (unknown → en). Never ask the human: use the conversation language.`;
@@ -205,6 +206,11 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
    * for 90 days after its end (TRIAL_PDF_GRACE_MS). Paid keys: unchanged (active or trialing only — see audit A4).
    */
   async function auth(apiKey: string | null, mode: "write" | "read" = "write", lang?: string): Promise<SubscriptionRecord | ToolError> {
+    const r = await authInner(apiKey, mode, lang);
+    if (!("code" in r)) return r;
+    return localizeClientError(r, lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined));
+  }
+  async function authInner(apiKey: string | null, mode: "write" | "read", lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
     const rec = await opts.store.authenticate(apiKey);
     if (!rec) return toolError("INVALID_KEY", "This API key is not recognised.", false, "Check the key (it starts with xvc_). Lost key: call present_to_client to subscribe again, or contact the operator.", { next_tool: "present_to_client" });
@@ -239,6 +245,11 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
 
   /** PDF of existing proofs: allowed while the subscription is live, or during the post-termination window. */
   async function authExistingProofPdf(apiKey: string | null, lang?: string): Promise<SubscriptionRecord | ToolError> {
+    const r = await authExistingProofPdfInner(apiKey, lang);
+    if (!("code" in r)) return r;
+    return localizeClientError(r, lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined));
+  }
+  async function authExistingProofPdfInner(apiKey: string | null, lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
     const rec = await opts.store.authenticate(apiKey);
     if (!rec) return toolError("INVALID_KEY", "This API key is not recognised.", false, "Check the key (it starts with xvc_). Lost key: call present_to_client to subscribe again, or contact the operator.", { next_tool: "present_to_client" });
@@ -267,13 +278,13 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   }
 
   async function certify(apiKey: string | null, items: { sha256: string; label?: string }[], lang: string | undefined, tz: string | undefined, withBlob: boolean, content: unknown): Promise<Result> {
-    if (content !== undefined && content !== null && content !== "") return err(hashInvalid("content"));
-    if (!items.length) return err(hashInvalid("items"));
-    if (items.length > maxItems) return err(toolError("HASH_INVALID", `At most ${maxItems} fingerprints per call.`, false, "Split the list into several certify_hash calls."));
+    if (content !== undefined && content !== null && content !== "") return err(hashInvalid("content"), lang);
+    if (!items.length) return err(hashInvalid("items"), lang);
+    if (items.length > maxItems) return err(toolError("HASH_INVALID", `At most ${maxItems} fingerprints per call.`, false, "Split the list into several certify_hash calls."), lang);
     for (const [i, it] of items.entries()) {
-      if (typeof it.sha256 !== "string" || !HASH_RE.test(it.sha256.trim())) return err(hashInvalid(`items[${i}].sha256`));
+      if (typeof it.sha256 !== "string" || !HASH_RE.test(it.sha256.trim())) return err(hashInvalid(`items[${i}].sha256`), lang);
       if (it.label !== undefined && (typeof it.label !== "string" || it.label.length > MAX_LABEL)) {
-        return err(toolError("LABEL_INVALID", `Label of item ${i} is longer than ${MAX_LABEL} characters.`, false, `Shorten the label to ${MAX_LABEL} characters, without client names.`));
+        return err(toolError("LABEL_INVALID", `Label of item ${i} is longer than ${MAX_LABEL} characters.`, false, `Shorten the label to ${MAX_LABEL} characters, without client names.`), lang);
       }
     }
     const a = await auth(apiKey, "write", lang);
@@ -284,7 +295,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     try {
       proofs = await opts.witness.submit(items.map((it, i) => ({ sha256: it.sha256.trim().toLowerCase(), label: (it.label?.trim() || `Document ${i + 1}`).slice(0, MAX_LABEL), owner: a.key_hash })));
     } catch (e) {
-      return err(toolError("TSA_UNAVAILABLE", `Timestamping failed: ${e instanceof Error ? e.message : String(e)}`, true, "Retry in one minute. Nothing was counted."));
+      return err(toolError("TSA_UNAVAILABLE", `Timestamping failed: ${e instanceof Error ? e.message : String(e)}`, true, "Retry in one minute. Nothing was counted."), lang ?? a.default_lang);
     }
     const out = [];
     const blobs: Content[] = [];
@@ -404,7 +415,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           return "pairing_code" in made ? made.pairing_code : made;
         },
       });
-      return r.ok === false ? err(r as unknown as ToolError) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Stripe TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
+      return r.ok === false ? err(r as unknown as ToolError, input.lang) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Stripe TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
     });
 
     s.registerTool("get_subscription", {
@@ -412,7 +423,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       inputSchema: { pairing_code: z.string().optional() },
     }, async ({ pairing_code }) => {
       const r = await opts.store.getSubscription(pairing_code ? { pairing_code } : { api_key: apiKey ?? undefined });
-      if (!r.ok) return err(apiKey || pairing_code ? r : paymentRequired());
+      if (!r.ok) return err(apiKey || pairing_code ? r : paymentRequired(), await opts.store.clientLang({ pairing_code, api_key: apiKey }));
       const pub: Record<string, unknown> = { ...r, next_action: pairing_code && r.key_delivery ? keyDeliveryNextAction(r.key_delivery, r) : statusNextAction(r) };
       delete pub.quota;
       delete pub.next_reset;
@@ -423,9 +434,9 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       description: "Only if the human says the key email did not arrive or the link expired: sends a NEW one-time, time-limited link to the payer's email on file (no new payment). The previous link stops working. Limited frequency. Never returns the key. Free.",
       inputSchema: { pairing_code: z.string() },
     }, async ({ pairing_code }) => {
-      if (!opts.keyDelivery) return err(toolError("KEY_EMAIL_UNAVAILABLE", "Key links by email are not available on this server.", false, "Tell the human that the operator will send the key link; do not ask for anything else."));
+      if (!opts.keyDelivery) return err(toolError("KEY_EMAIL_UNAVAILABLE", "Key links by email are not available on this server.", false, "Tell the human that the operator will send the key link; do not ask for anything else."), await opts.store.clientLang({ pairing_code }));
       const r = await opts.store.resendKeyLink(pairing_code);
-      if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
+      if (!("ok" in r) || r.ok !== true) return err(r as ToolError, await opts.store.clientLang({ pairing_code }));
       opts.keyDelivery.deliver(r.delivery);
       return json({ ok: true, sent_to: r.masked_email, expires_at: r.delivery.expires_at,
         next_action: "Tell the human a new link was sent to " + r.masked_email + " (check spam). It works once, until " + r.delivery.expires_at.slice(0, 16).replace("T", " ") + " UTC; earlier links no longer work. They add the key to this connector's settings, not to the conversation." });
@@ -444,7 +455,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       }
       const r = await opts.store.requestTrialConversion(a.key_hash, { choice: c, ...(c === "essentiel" ? { consent: { quote: (consent_quote ?? "").trim(), at: new Date().toISOString() } } : {}),
         subscribe_now: { confirmed: subscribe_now_confirmed === true, ...(typeof price_shown_eur_excl_vat === "number" ? { price_eur_excl_vat: price_shown_eur_excl_vat } : {}) } });
-      if (!("ok" in r) || r.ok !== true) return err(r as ToolError);
+      if (!("ok" in r) || r.ok !== true) return err(r as ToolError, a.default_lang);
       const unavailable = () => toolError("BILLING_UNAVAILABLE", PAYMENT_PAGE_UNAVAILABLE_TEXTS.en, true,
         "Tell the human in one sentence that subscribing is not possible at the moment and that nothing was charged; the trial ends by itself with no charge.",
         localizedMessage(PAYMENT_PAGE_UNAVAILABLE_TEXTS, a.default_lang));
@@ -500,9 +511,9 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       tz: z.string().optional(),
     };
     const verifyHandler = async ({ sha256, proof_id, lang, tz }: { sha256: string; proof_id: string; lang?: string; tz?: string }) => {
-      if (!HASH_RE.test(sha256.trim())) return err(hashInvalid("sha256"));
+      if (!HASH_RE.test(sha256.trim())) return err(hashInvalid("sha256"), lang);
       const v = await opts.witness.verify({ sha256, proof_id });
-      if (v.verdict === "not_found") return err(toolError("PROOF_NOT_FOUND", "Unknown proof_id.", false, "Check the proof_id printed on the PDF report (it starts with xvh_)."));
+      if (v.verdict === "not_found") return err(toolError("PROOF_NOT_FOUND", "Unknown proof_id.", false, "Check the proof_id printed on the PDF report (it starts with xvh_)."), lang);
       return json(verificationBody(v, resolveLang(lang).lang, tz));
     };
     s.registerTool("verify_document", {
@@ -518,10 +529,10 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const a = await authExistingProofPdf(apiKey, lang);
       if ("code" in a) return err(a);
       const owner = await opts.witness.ownerOf(proof_id);
-      if (owner !== a.key_hash) return err(toolError("PROOF_NOT_FOUND", "No proof with this id for this subscription.", false, "Check the proof_id printed on the PDF report."));
+      if (owner !== a.key_hash) return err(toolError("PROOF_NOT_FOUND", "No proof with this id for this subscription.", false, "Check the proof_id printed on the PDF report."), lang ?? a.default_lang);
       const L = resolveLang(lang ?? a.default_lang);
       const pdf = await opts.witness.certificatePdf({ proof_id, lang: L.lang, tz });
-      if (!pdf) return err(toolError("PROOF_INVALID", "The proof no longer verifies; no PDF report issued.", false, "Call verify_document for the details."));
+      if (!pdf) return err(toolError("PROOF_INVALID", "The proof no longer verifies; no PDF report issued.", false, "Call verify_document for the details."), L.lang);
       const link = await publishPdf(pdf.bytes, L.lang);
       return {
         content: [
@@ -651,7 +662,8 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   async function createTrialNow(pairing_code: string, email: string) {
     const out = await trialOutcome(await (opts.billing as ServerBilling).createTrial({ pairing_code, email }));
     return out.state === "created" ? { state: "created" as const, ...(out.masked_email ? { masked_email: out.masked_email } : {}) }
-      : out.state === "failed" && out.permission_denied ? { state: "failed" as const, permission_denied: true as const } : { state: out.state };
+      : out.state === "failed" ? { state: "failed" as const, ...(out.permission_denied ? { permission_denied: true as const } : {}), ...(out.customer_kept ? { customer_kept: true as const } : {}) }
+      : { state: out.state };
   }
   async function resumeTrials(): Promise<number> {
     if (!isServerBilling(opts.billing)) return 0;

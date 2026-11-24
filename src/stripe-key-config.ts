@@ -22,7 +22,8 @@ const RESTRICTED_LIVE = /^rk_live_[A-Za-z0-9]+$/;
 
 /** Masks every Stripe key-shaped value (secret, restricted, publishable; even partly starred by Stripe itself). */
 export function redactStripeSecrets(s: string): string {
-  return s.replace(/\b(sk|rk|pk)_(test|live)_[A-Za-z0-9*]+/g, "$1_$2_***").replace(/\bwhsec_[A-Za-z0-9]+/g, "whsec_***");
+  // Stripe echoes a key as 'rk_test_...WXYZ' or 'rk_test_***WXYZ' in its 403 messages: the visible tail is masked too.
+  return s.replace(/\b(sk|rk|pk)_(test|live)_[A-Za-z0-9*.]*[A-Za-z0-9*]/g, "$1_$2_***").replace(/\bwhsec_[A-Za-z0-9]+/g, "whsec_***");
 }
 
 export type StripeKeyResolution =
@@ -93,11 +94,16 @@ export function stripeHttpServerApi(cfg: { key: string }, o: { fetch?: typeof fe
   return {
     async createCheckoutSession(p) { const s = await send(checkoutSessionRequest(p)); return { id: s.id, url: s.url, expires_at: s.expires_at }; },
     async createTrialSubscription(p) {
-      const c = await send(trialCustomerRequest(p));
+      // Correctifs rk_test: a known customer of this person is reused (no second customer).
+      const c = p.customer ? { id: p.customer } : await send(trialCustomerRequest(p));
       let s: Record<string, any>;
       try { s = await send(trialSubscriptionRequest(p, c.id)); } catch (e) {
-        if (e instanceof StripeApiError) throw new StripeApiError(e.message, e.status, 1, e.code);
-        throw e;
+        // Step 1 failed AFTER the customer exists: keep the error TYPE (a 403 stays STRIPE_PERMISSION_DENIED) and report the customer.
+        const w = e instanceof StripePermissionError ? new StripePermissionError(e.method, e.path, e.stripeCode, 1)
+          : e instanceof StripeApiError ? new StripeApiError(e.message, e.status, 1, e.code) : undefined;
+        if (!w) throw e;
+        w.customer = c.id;
+        throw w;
       }
       return { customer: c.id, subscription: s.id, status: s.status, cancel_at_period_end: s.cancel_at_period_end === true,
         ...(typeof s.trial_end === "number" ? { trial_end: s.trial_end } : {}), ...(typeof s.created === "number" ? { created: s.created } : {}) };

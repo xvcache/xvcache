@@ -10,7 +10,7 @@ import { checkoutRef, checkoutRefFromCodeHash, hashSecret, type SubscriptionStor
 import type { Billing, CheckoutRequest, CheckoutResult } from "./plans.js";
 import type { PriceTable, PriceTableEntry } from "./stripe-price-table.js";
 import { EXPECTED_CURRENCY, PRICE_INTERVAL_DEFAULT, V1_PLAN_PRICES } from "./v1-rules.js";
-import { checkoutExpiresAt, isTransientStripeError, StripePermissionError, type StripeServerApi } from "./stripe-server-api.js";
+import { checkoutExpiresAt, isTransientStripeError, StripeApiError, StripePermissionError, type StripeServerApi } from "./stripe-server-api.js";
 
 export type ConversionCheckoutRequest = {
   key_hash: string; plan_id: string; trial_subscription: string; lang: string;
@@ -20,7 +20,9 @@ export type ConversionCheckoutRequest = {
 export type TrialCreationOutcome =
   | { state: "created"; delivery?: PendingKeyDelivery; masked_email?: string; operator_actions: OperatorAction[] }
   | { state: "pending" }
-  | { state: "failed"; permission_denied?: true; operator_actions?: OperatorAction[] }
+  | { state: "failed"; permission_denied?: true; operator_actions?: OperatorAction[];
+      /** Correctifs rk_test: a Stripe customer exists (created before the failure): kept and reused, so never say « nothing was created ». */
+      customer_kept?: true }
   | { state: "refused_unscheduled"; operator_actions: OperatorAction[] };
 export interface ServerBilling extends Billing {
   readonly serverSessions: true;
@@ -53,12 +55,16 @@ export function serverCheckoutBilling(o: { api: StripeServerApi; store: Subscrip
   const urls = { success_url: `${base}/checkout/done?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${base}/checkout/cancel` };
   const iso = (sec: number) => new Date(sec * 1000).toISOString();
   /** Julien 17h27: 403 → ONE deduplicated human action (high, not urgent: nothing was created, no money at stake) + one alert. */
+  const alert = (m: string) => { try { (o.onOperatorAlert ?? ((x: string) => process.stderr.write(x + "\n")))(m); } catch { /* alerting never breaks billing */ } };
   const permissionDenied = async (e: StripePermissionError): Promise<OperatorAction[]> => {
-    const { action, created } = await o.store.recordStripePermissionDenied({ method: e.method, path: e.path });
+    // Correctifs rk_test: a 403 at step 1 of a trial creation comes AFTER Stripe created the customer (e.customer).
+    const orphan = e.customer;
+    const { action, created } = await o.store.recordStripePermissionDenied({ method: e.method, path: e.path, ...(orphan ? { orphan_customer: orphan } : {}) });
     if (created) {
-      try {
-        (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] operator action ${action.id} fix_stripe_permission (STRIPE_PERMISSION_DENIED) ${action.endpoint}: the restricted Stripe key lacks this permission; nothing was created, nothing is retried. A human checks the key permissions in the Stripe Dashboard (xvcache-remote --billing-actions). The key is never shown.`);
-      } catch { /* alerting never breaks billing */ }
+      alert(`[XVcache] operator action ${action.id} fix_stripe_permission (STRIPE_PERMISSION_DENIED) ${action.endpoint}: the restricted Stripe key lacks this permission; nothing is retried. `
+        + (orphan ? `Stripe customer ${orphan} was created just before the refusal (orphan customer: no subscription, no payment method, nothing charged); it is kept and reused on the next attempt of the same person, never deleted automatically. `
+          : "Nothing was created in Stripe. ")
+        + "A human checks the key permissions in the Stripe Dashboard (xvcache-remote --billing-actions). The key is never shown.");
     }
     return created ? [action] : [];
   };
@@ -66,15 +72,24 @@ export function serverCheckoutBilling(o: { api: StripeServerApi; store: Subscrip
   const attempt = async (c: TrialCreationRecord & { email?: string }): Promise<TrialCreationOutcome> => {
     try {
       const res = await o.api.createTrialSubscription({ plan_id: c.plan_id, price_id: c.price_id, email: c.email ?? "", idempotency_key: c.idempotency_key,
-        trial_ref: c.trial_ref, lang: c.lang, ...(o.testClock ? { test_clock: o.testClock } : {}) });
+        trial_ref: c.trial_ref, lang: c.lang, ...(o.testClock ? { test_clock: o.testClock } : {}),
+        // Correctifs rk_test: the customer Stripe already created for this intent / this person is reused (never a duplicate).
+        ...(c.customer && !c.subscription ? { customer: c.customer } : {}) });
       const done = await o.store.completeTrialCreation(c.id, res);
       if (!done.ok) return { state: "refused_unscheduled", operator_actions: done.operator_actions };
       return { state: "created", ...(done.delivery ? { delivery: done.delivery } : {}), ...(done.masked_email ? { masked_email: done.masked_email } : {}), operator_actions: done.operator_actions };
     } catch (e) {
       const transient = isTransientStripeError(e);
-      await o.store.failTrialCreation(c.id, { transient, error: e instanceof Error ? e.message : String(e) });
-      if (e instanceof StripePermissionError) return { state: "failed", permission_denied: true, operator_actions: await permissionDenied(e) };
-      return transient ? { state: "pending" } : { state: "failed" };
+      const customer = e instanceof StripeApiError ? e.customer : undefined;
+      const f = await o.store.failTrialCreation(c.id, { transient, error: e instanceof Error ? e.message : String(e), ...(customer ? { customer } : {}),
+        ...(e instanceof StripePermissionError ? { permission: true } : {}) });
+      const kept = !!f?.customer && !f.subscription;
+      if (e instanceof StripePermissionError) return { state: "failed", permission_denied: true, operator_actions: await permissionDenied(e), ...(kept ? { customer_kept: true as const } : {}) };
+      if (transient) return { state: "pending" };
+      if (f?.orphan_action) {
+        alert(`[XVcache] operator action ${f.orphan_action.id} stripe_orphan_customer: Stripe customer ${f.orphan_action.customer} was created but the trial subscription was refused by Stripe (${e instanceof StripeApiError ? `${e.status ?? "network"}${e.code ? ` ${e.code}` : ""}` : "error"}); orphan customer: no subscription, no payment method, nothing charged. It is kept and reused if the same person tries again; never deleted automatically (xvcache-remote --billing-actions).`);
+      }
+      return { state: "failed", ...(f?.orphan_action ? { operator_actions: [f.orphan_action] } : {}), ...(kept ? { customer_kept: true as const } : {}) };
     }
   };
   const inFlight = new Set<string>();

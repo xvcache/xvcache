@@ -41,6 +41,11 @@ export type TrialSubscriptionParams = {
   lang: string;
   /** Sandbox recette only: a Stripe test clock (clock_…) for the customer. */
   test_clock?: string;
+  /**
+   * Correctifs rk_test: a customer Stripe already created for this person (earlier attempt failed after step 0): reused,
+   * no POST /v1/customers (same customer, never a duplicate).
+   */
+  customer?: string;
 };
 export type TrialSubscriptionResult = { customer: string; subscription: string; status: string; cancel_at_period_end: boolean; trial_end?: number; /** Stripe `created` (epoch s), when known. */ created?: number };
 
@@ -77,6 +82,11 @@ export class StripeApiError extends Error {
     super(message);
     this.name = "StripeApiError";
   }
+  /**
+   * Correctifs rk_test (Mochi 18h06): trial creation failed at step 1 (POST /v1/subscriptions) AFTER Stripe created this
+   * customer (cus_…). Kept by the caller (reused on the replay / next attempt of the same person), never deleted.
+   */
+  customer?: string;
 }
 /**
  * Oracle phase 3 (point 2): refused BEFORE any Stripe call — the object's XVcache mark was never verified on a signed
@@ -100,9 +110,9 @@ export function normalizeStripePath(p: string): string {
 export class StripePermissionError extends StripeApiError {
   readonly nonTransient = true;
   readonly stripeCode?: string;
-  constructor(readonly method: string, rawPath: string, stripeCode?: string) {
+  constructor(readonly method: string, rawPath: string, stripeCode?: string, step = 0) {
     const p = normalizeStripePath(rawPath);
-    super(`Stripe permission denied (STRIPE_PERMISSION_DENIED) on ${method} ${p}: the restricted key lacks this permission`, 403, 0, "STRIPE_PERMISSION_DENIED");
+    super(`Stripe permission denied (STRIPE_PERMISSION_DENIED) on ${method} ${p}: the restricted key lacks this permission`, 403, step, "STRIPE_PERMISSION_DENIED");
     this.name = "StripePermissionError";
     this.path = p;
     this.stripeCode = stripeCode;

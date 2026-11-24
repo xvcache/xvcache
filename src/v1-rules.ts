@@ -179,6 +179,8 @@ export const OPERATOR_ACTION_DEADLINE_HOURS: Readonly<Record<string, number>> = 
   past_due_follow_up: 24,
   switch_to_essentiel_with_consent: 24,
   deactivate_launch_payment_link: 1,
+  /** Correctifs rk_test: no money at stake (no subscription, no card); a human looks within 3 days. */
+  stripe_orphan_customer: 72,
   reactivate_launch_payment_link: 24,
   send_key_link: 4,
 });
@@ -367,4 +369,78 @@ export function localizedMessage(t: { fr: string; en: string }, lang: string | u
   const fill = (x: string) => x.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
   const fr = (lang ?? "").toLowerCase().startsWith("fr");
   return { message_localized: fill(fr ? t.fr : t.en), message_lang: fr ? "fr" : "en", message_en: fill(t.en) };
+}
+
+/**
+ * Correctifs rk_test (Mochi 18h06, point B) — TEXTS TO BE VALIDATED BY SOPHIE. TRIAL_PENDING: Stripe has not confirmed the
+ * trial yet (429 / 5xx / response lost); it is replayed automatically with the same request.
+ */
+export const TRIAL_PENDING_TEXTS = Object.freeze({
+  fr: "Stripe n'a pas encore confirmé l'essai. La demande est relancée automatiquement, à l'identique (jamais en double). Rien n'est prélevé.",
+  en: "Stripe has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).",
+});
+/**
+ * Correctifs rk_test (point A): the trial failed AFTER Stripe created the customer record (no subscription, no card, no key,
+ * nothing charged). « Rien n'a été créé » would be false: the record exists, it is kept and reused if they try again.
+ */
+export const TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS = Object.freeze({
+  fr: "L'essai n'a pas pu être créé : aucun abonnement ni aucune clé d'accès n'a été créé et rien n'a été prélevé. Seule une fiche client, sans moyen de paiement, a été enregistrée chez Stripe ; elle sera réutilisée si vous réessayez.",
+  en: "The trial could not be created: no subscription and no access key were created, and nothing was charged. Only a customer record, without any payment method, was saved at Stripe; it will be reused if you try again.",
+});
+/**
+ * Correctifs rk_test (point B): French version of every remaining client-facing error message ({0}, {1}: values kept as
+ * they are). Applied by localizeClientError at the answer, with the language of the conversation / of the subscription.
+ */
+export const CLIENT_ERROR_TEXTS: ReadonlyArray<{ en: string; fr: string }> = Object.freeze([
+  { en: "This tool needs an XVcache subscription (API key).", fr: "Cet outil nécessite un abonnement XVcache (clé d'accès)." },
+  { en: "This API key is not recognised.", fr: "Cette clé d'accès n'est pas reconnue." },
+  { en: "The subscription is {0}.", fr: "L'abonnement n'est pas actif (statut : {0})." },
+  { en: "The {0}-day window to download PDF reports of existing proofs has ended.", fr: "La période de {0} jours pour télécharger les rapports PDF des preuves existantes est terminée." },
+  { en: "{0} is not a SHA-256 fingerprint (exactly 64 hexadecimal characters). XVcache never accepts document content.", fr: "{0} n'est pas une empreinte SHA-256 (exactement 64 caractères hexadécimaux). XVcache n'accepte jamais le contenu d'un document." },
+  { en: "At most {0} fingerprints per call.", fr: "{0} empreintes au maximum par appel." },
+  { en: "Label of item {0} is longer than {1} characters.", fr: "Le libellé de l'élément {0} dépasse {1} caractères." },
+  { en: "Timestamping failed: {0}", fr: "L'horodatage a échoué : {0}" },
+  { en: "Key links by email are not available on this server.", fr: "L'envoi de la clé par lien e-mail n'est pas disponible sur ce serveur." },
+  { en: "No payer email on file for this subscription.", fr: "Aucune adresse e-mail n'est enregistrée pour cet abonnement." },
+  { en: "Unknown proof_id.", fr: "Identifiant de preuve (proof_id) inconnu." },
+  { en: "No proof with this id for this subscription.", fr: "Aucune preuve avec cet identifiant pour cet abonnement." },
+  { en: "The proof no longer verifies; no PDF report issued.", fr: "La preuve ne se vérifie plus : aucun rapport PDF n'a été émis." },
+  { en: "Unknown trial request.", fr: "Demande d'essai inconnue." },
+  { en: "Only a Stripe trial subscription can be continued this way.", fr: "Seul un essai en cours peut être poursuivi de cette façon." },
+  { en: "Unknown pairing code, or no paid subscription on it yet.", fr: "Code de suivi inconnu, ou aucun abonnement payé n'y est encore associé." },
+  { en: "Subscription no longer exists.", fr: "Cet abonnement n'existe plus." },
+  { en: "The key was already shown once through the email link: it cannot be sent again.", fr: "La clé a déjà été affichée une fois par le lien e-mail : elle ne peut pas être renvoyée." },
+  { en: "A new link was sent a few minutes ago.", fr: "Un nouveau lien a été envoyé il y a quelques minutes." },
+  { en: "Too many new links in 24 hours.", fr: "Trop de nouveaux liens demandés en 24 heures." },
+  { en: "Give either the pairing_code returned by request_upgrade or the API key.", fr: "Indiquez le code de suivi (pairing_code) renvoyé par request_upgrade, ou la clé d'accès." },
+  { en: "Unknown or expired pairing code.", fr: "Code de suivi inconnu ou expiré." },
+  { en: "This trial was refused: a V1 trial must start without a card and end without any charge.", fr: "Cet essai a été refusé : un essai V1 doit commencer sans carte et se terminer sans aucun prélèvement." },
+  { en: "This payment did not come from a payment page created by XVcache for this request: no key was issued.", fr: "Ce paiement ne vient pas d'une page de paiement créée par XVcache pour cette demande : aucune clé n'a été émise." },
+  { en: "The payment link expired before payment.", fr: "Le lien de paiement a expiré avant le paiement." },
+  { en: "The human has not completed checkout yet.", fr: "Le paiement n'est pas encore terminé." },
+  { en: "Too many trials were started in the last hour.", fr: "Trop d'essais ont été lancés au cours de la dernière heure. Rien n'a été prélevé." },
+  { en: "Checkout could not be created: {0}", fr: "La page de paiement n'a pas pu être créée ({0}). Rien n'a été prélevé." },
+  { en: "Plan {0} is a planned offer and is not sold in V1.", fr: "L'offre {0} est prévue mais n'est pas vendue en V1." },
+  { en: "Plan {0} cannot be subscribed to. Planned paid plans: {1}.", fr: "L'offre {0} ne peut pas être souscrite. Offres payantes prévues : {1}." },
+]);
+const clientErrorPatterns = CLIENT_ERROR_TEXTS.map((t) => ({
+  t, re: new RegExp("^" + t.en.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\{\d+\\\}/g, "([\\s\\S]+?)") + "$"),
+  order: [...t.en.matchAll(/\{(\d+)\}/g)].map((m) => Number(m[1])),
+}));
+/**
+ * Correctifs rk_test (point B): an error still in English only gets its French version for a French client (message_en
+ * keeps the English). Already localized errors (message_en present, or not in English) are returned unchanged.
+ */
+export function localizeClientError<T extends { message_localized?: unknown; message_lang?: unknown; message_en?: unknown }>(e: T, lang: string | undefined): T {
+  if (!e || typeof e !== "object" || e.message_en !== undefined || e.message_lang !== "en" || typeof e.message_localized !== "string") return e;
+  if (!(lang ?? "").toLowerCase().startsWith("fr")) return e;
+  const en = e.message_localized;
+  for (const p of clientErrorPatterns) {
+    const m = p.re.exec(en);
+    if (!m) continue;
+    const vals: Record<number, string> = {};
+    p.order.forEach((n, i) => { vals[n] = m[i + 1]; });
+    return { ...e, message_localized: p.t.fr.replace(/\{(\d+)\}/g, (_x, n: string) => vals[Number(n)] ?? ""), message_lang: "fr", message_en: en };
+  }
+  return e;
 }
