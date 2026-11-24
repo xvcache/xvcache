@@ -35,7 +35,8 @@ export function planPrice(table: PriceTable, plan_id: string): PriceTableEntry &
 export function serverCheckoutBilling(o: { api: StripeServerApi; store: SubscriptionStore; priceTable: PriceTable; publicBaseUrl: string; now?: () => Date }): ServerBilling {
   const now = o.now ?? (() => new Date());
   const base = o.publicBaseUrl.replace(/\/+$/, "");
-  const urls = { success_url: `${base}/checkout/done`, cancel_url: `${base}/checkout/cancel` };
+  // Oracle phase 3 (point 4): Stripe substitutes {CHECKOUT_SESSION_ID}; /checkout/done shows that session's known state.
+  const urls = { success_url: `${base}/checkout/done?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${base}/checkout/cancel` };
   const iso = (sec: number) => new Date(sec * 1000).toISOString();
   return {
     live: true,

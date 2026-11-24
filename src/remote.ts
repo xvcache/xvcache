@@ -11,10 +11,10 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, consentRequiredMessage } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling } from "./server-checkout.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
 
@@ -67,10 +67,12 @@ export type RemoteOptions = {
   preventiveRetryIntervalMs?: number;
 };
 
-function checkoutReturnPage(which: "done" | "cancel"): string {
+function checkoutReturnPage(which: "cancel" | CheckoutDoneState): string {
   const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const p = CHECKOUT_RETURN_PAGES[which].fr;
-  return `<!doctype html>\n<html lang="fr">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>XVcache — ${esc(p.title)}</title>`
+  const p = which === "cancel" ? CHECKOUT_RETURN_PAGES.cancel.fr : CHECKOUT_DONE_PAGES[which].fr;
+  // Oracle phase 3 (point 4): only "pending" reloads itself (relative URL: the query string stays as Stripe gave it).
+  const refresh = which === "pending" ? `<meta http-equiv="refresh" content="${CHECKOUT_DONE_REFRESH_SECONDS}">` : "";
+  return `<!doctype html>\n<html lang="fr">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${refresh}<title>XVcache — ${esc(p.title)}</title>`
     + `<style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#222}</style></head>\n`
     + `<body><h1>${esc(p.title)}</h1><p>${esc(p.body)}</p></body>\n</html>\n`;
 }
@@ -589,8 +591,14 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         }
         if (req.method === "GET" && (url.pathname === "/checkout/done" || url.pathname === "/checkout/cancel")) {
           // Recette phase 3: Stripe's success / cancel return pages. Nothing from the query string is used or echoed.
+          // Oracle phase 3 (point 4): /checkout/done shows the state known from the webhooks already received (no Stripe read).
+          let state: "cancel" | CheckoutDoneState = "cancel";
+          if (url.pathname === "/checkout/done") {
+            const sid = url.searchParams.get("session_id") ?? "";
+            state = /^cs_[A-Za-z0-9_]{1,200}$/.test(sid) ? await opts.store.checkoutSessionStatus(sid) : "unknown";
+          }
           res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" })
-            .end(checkoutReturnPage(url.pathname === "/checkout/done" ? "done" : "cancel"));
+            .end(checkoutReturnPage(state));
           return;
         }
         if (url.pathname !== "/mcp") { res.writeHead(404).end(); return; }
@@ -630,7 +638,11 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
 }
 
 /** Start the remote server on host:port (port 0 = any free port). */
-export async function startRemoteServer(opts: RemoteOptions & { host?: string; port?: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function startRemoteServer(opts: RemoteOptions & { host?: string; port?: number }): Promise<{
+  url: string; port: number; close(): Promise<void>;
+  /** Oracle phase 3 (points 1, 3): reconciliation run at start (open actions announced, pending preventive actions retried). */
+  startup: Promise<{ open_actions: number; overdue: number; retried: number }>;
+}> {
   const app = createRemoteApp(opts);
   const server = http.createServer(app.handler);
   const host = opts.host ?? "127.0.0.1";
@@ -642,7 +654,13 @@ export async function startRemoteServer(opts: RemoteOptions & { host?: string; p
     opts.keyDelivery.setPublicBaseUrl(opts.publicBaseUrl ?? local);
     await opts.keyDelivery.resume();
   }
+  const startup = reconcileBillingOnStartup({ store: opts.store, stripeServerApi: opts.stripeServerApi, log: opts.billingLog, onOperatorAlert: opts.onOperatorAlert })
+    .catch((e) => {
+      process.stderr.write(`xvcache-billing startup reconciliation error: ${e instanceof Error ? e.message : String(e)}\n`);
+      return { open_actions: 0, overdue: 0, retried: 0 };
+    });
   return {
+    startup,
     url: `${local}/mcp`,
     port,
     close: async () => {

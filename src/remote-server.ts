@@ -7,7 +7,7 @@ import { DEFAULT_CALENDARS } from "./ots.js";
 import { SubscriptionStore, KEY_DELIVERY_TTL_MS } from "./subscriptions.js";
 import { HostedWitness, DEFAULT_DAILY_ANCHOR_UTC, type AnchorMode } from "./witness.js";
 import { TsaTokenLedger, DEFAULT_TOKEN_ALERT_BELOW } from "./tsa-tokens.js";
-import { KeyDeliveryService, cloudflareMailer } from "./key-delivery.js";
+import { KeyDeliveryService, cloudflareMailer, keyEmailStartupDiagnostic } from "./key-delivery.js";
 import { startRemoteServer } from "./remote.js";
 import { isTestPaymentLink } from "./stripe-webhook.js";
 import type { Billing } from "./plans.js";
@@ -121,6 +121,12 @@ const linkSalesRequested = Boolean(webhookSecret && salesOpen && linkUrl && keyE
 const billing: Billing | undefined = undefined;
 if (linkSalesRequested) operatorAlert("sales NOT opened: V1 sells only through server Checkout Sessions (restricted key, not wired); the payment link is ignored");
 if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT opened: the API key is only delivered by the one-time email link (XVCACHE_KEY_EMAIL=on and its settings are required)");
+// Oracle phase 3 (point 6): clear start-up diagnostic of the key email, with backlog and recovery procedure.
+{
+  const diag = await keyEmailStartupDiagnostic(store, { configured: keyEmail, requested: emailOn, missing: emailMissing });
+  for (const l of diag.lines) process.stderr.write(`xvcache-remote: ${l}\n`);
+  if (!diag.ok && webhookSecret) operatorAlert(diag.lines[0]);
+}
 const priceTable = loadStripePriceTableFromEnv();
 process.stderr.write(priceTableStartupMessage(priceTable) + "\n");
 if (!priceTable.ok) operatorAlert(priceTableStartupMessage(priceTable));

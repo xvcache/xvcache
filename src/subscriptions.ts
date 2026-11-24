@@ -195,7 +195,9 @@ type StripeSubState = { status: SubscriptionStatus; at: number; customer?: strin
   /** Born as a Stripe trial (never charged by consent: a conversion creates a NEW paid subscription — arbitrage b). */
   trial_origin?: boolean;
   /** At least one invoice with money was paid on this subscription. */
-  charged?: boolean };
+  charged?: boolean;
+  /** Oracle phase 3 (point 3): a trial Stripe charged without any consented conversion → never converted on our side. */
+  charged_without_consent?: boolean };
 
 /**
  * Human operator queue (Julien 24/11: no automatic refund in V1). Each action has an owner, a deadline, a priority and a
@@ -266,6 +268,8 @@ type StoreFile = {
   stripe_events?: string[];
   /** L4 webhook: last known status per Stripe subscription (events can arrive out of order). */
   stripe_subs?: Record<string, StripeSubState>;
+  /** Oracle phase 3 (point 2): Stripe objects (sub_…, in_…) whose XVcache mark was seen on a signed webhook event. */
+  xvcache_marks?: Record<string, { at: string; event: string }>;
   /** L4 webhook: paid checkouts that carried no (or an unknown) client_reference_id — to be handled by the operator. */
   unlinked_checkouts?: { event_id: string; session: string; customer?: string; subscription?: string; at: string }[];
   /** 0.3.0: one-time key-delivery links (hashed tokens, encrypted keys). */
@@ -310,7 +314,14 @@ export type ServerSessionRecord = {
 export type LaunchSeatsView = { max: number; held: number; /** open short reservations (server Checkout Sessions not yet terminal) */ reserved: number; available: number; overflow: number };
 
 /** Normalised billing event (built from a verified Stripe event by stripe-webhook.ts). */
-export type BillingEvent =
+export type BillingEvent = BillingEventBody & {
+  /**
+   * Oracle phase 3 (point 2): the signed webhook event carried an XVcache mark (metadata xvcache_origin / XVcache plan_id /
+   * price_id, or a client_reference_id xvr_…). Recorded per subscription / invoice: no Stripe mutation without it.
+   */
+  xvcache_mark?: boolean;
+};
+type BillingEventBody =
   | { id: string; created: number; kind: "checkout_completed"; session: string; ref: string | null; customer?: string; subscription?: string; paid: boolean; email?: string; locale?: string; plan_id?: string;
       /** V1: true only when money was actually collected (payment_status "paid" and amount_total > 0); a trial checkout is false. */
       first_payment?: boolean; amount_total?: number; currency?: string;
@@ -323,6 +334,8 @@ export type BillingEvent =
   | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus; cancel_at_period_end?: boolean; price_ids?: string[]; trial_missing_payment_method?: string; has_payment_method?: boolean }
   | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string; amount_paid?: number; currency?: string }
   | { id: string; created: number; kind: "dispute"; customer?: string; charge?: string }
+  /** Oracle phase 3 (point 3): a payment method appeared on a CUSTOMER (payment_method.attached / customer.updated). */
+  | { id: string; created: number; kind: "customer_card"; customer?: string }
   /** customer.subscription.trial_will_end (3 days before the end of the trial by default). */
   | { id: string; created: number; kind: "trial_will_end"; subscription: string; customer?: string; trial_end?: number; plan_id?: string }
   /** invoice.created: draft invoice, finalised and charged about 1 h later (automatic collection). */
@@ -493,12 +506,81 @@ export class SubscriptionStore {
     });
   }
 
-  /** Preventive actions waiting for an automatic retry whose time has come (not executed, not handed to a human). */
-  duePreventiveActions(kinds: readonly OperatorActionKind[]): Promise<OperatorAction[]> {
+  /**
+   * Preventive actions whose (re)try time has come (not executed, not handed to a human). `startup`: also the ones never
+   * attempted or interrupted (process stopped in the middle of a chain), whatever their next_attempt_at — reconciliation.
+   * Otherwise a never-attempted action is only taken when older than `staleMs` (its webhook did not run it).
+   */
+  duePreventiveActions(kinds: readonly OperatorActionKind[], o: { startup?: boolean; staleMs?: number } = {}): Promise<OperatorAction[]> {
     return this.tx((data) => {
       const now = this.now().getTime();
-      return (data.operator_actions ?? []).filter((a) => kinds.includes(a.kind) && a.status === "pending" && !a.needs_human
-        && typeof a.next_attempt_at === "string" && Date.parse(a.next_attempt_at) <= now).map((a) => ({ ...a }));
+      const stale = o.staleMs ?? 2 * 60_000;
+      return (data.operator_actions ?? []).filter((a) => {
+        if (!kinds.includes(a.kind) || a.status !== "pending" || a.needs_human) return false;
+        if (o.startup) return true;
+        if (typeof a.next_attempt_at === "string") return Date.parse(a.next_attempt_at) <= now;
+        return Date.parse(a.at) <= now - stale;
+      }).map((a) => ({ ...a }));
+    }, false);
+  }
+
+  /** Oracle phase 3 (point 3): durable progress of a Stripe chain (steps already done), written after each step. */
+  recordPreventiveStep(id: string, stepsDone: number): Promise<void> {
+    return this.tx((data) => {
+      const a = (data.operator_actions ?? []).find((x) => x.id === id);
+      if (a && a.status === "pending" && stepsDone > (a.steps_done ?? 0)) a.steps_done = stepsDone;
+    });
+  }
+
+  /**
+   * Oracle phase 3 (point 6): key-link backlog, for the start-up diagnostic (counts only, no email, no key).
+   * queued = unsent, unrevealed, unexpired links (sent when a server with key email resumes its queue);
+   * expired_unsent = links that expired before being sent (→ --reissue-key); keys_without_link = open send_key_link actions.
+   */
+  keyDeliveryBacklog(): Promise<{ queued: number; expired_unsent: number; keys_without_link: number }> {
+    return this.tx((data) => {
+      const now = this.now().getTime();
+      let queued = 0; let expired_unsent = 0;
+      for (const d of data.key_deliveries ?? []) {
+        if (d.sent_at || d.revealed_at || d.superseded_at) continue;
+        if (Date.parse(d.expires_at) > now && d.enc) queued++; else expired_unsent++;
+      }
+      const keys_without_link = (data.operator_actions ?? []).filter((a) => a.kind === "send_key_link" && (a.status === "pending" || a.status === "in_progress")).length;
+      return { queued, expired_unsent, keys_without_link };
+    }, false);
+  }
+
+  /** Current time of this store's clock (tests inject one). */
+  clock(): Date { return this.now(); }
+
+  /** Oracle phase 3 (point 2): was an XVcache mark seen on a signed webhook event for this Stripe object (sub_… / in_…)? */
+  xvcacheMarked(id: string | undefined): Promise<boolean> {
+    if (!id) return Promise.resolve(false);
+    return this.tx((data) => !!data.xvcache_marks?.[id], false);
+  }
+
+  /** Oracle phase 3 (point 1): open actions a human must see again at every start (urgent, handed to a human, or money). */
+  openActionsToAnnounce(): Promise<OperatorAction[]> {
+    return this.tx((data) => (data.operator_actions ?? []).filter((a) => (a.status === "pending" || a.status === "in_progress")
+      && (a.priority === "urgent" || a.needs_human || a.kind === "refund_and_cancel")).map((a) => ({ ...a })), false);
+  }
+
+  /**
+   * Oracle phase 3 (point 4): state of a server Checkout Session as known from the webhooks already received (no Stripe
+   * read). pending = nothing terminal yet; paid / trial = completed and accepted; failed = expired or async payment failed;
+   * refused = completed but refused (price check, seats full…): no key, refund by a human; unknown = not a session we created.
+   */
+  checkoutSessionStatus(session: string | undefined): Promise<"pending" | "paid" | "trial" | "failed" | "refused" | "unknown"> {
+    if (!session) return Promise.resolve("unknown" as const);
+    return this.tx((data) => {
+      const ss = data.server_sessions?.[session];
+      if (!ss) return "unknown" as const;
+      if (ss.state === "expired" || ss.state === "async_payment_failed") return "failed" as const;
+      const p = ss.pairing_hash ? data.pairings.find((x) => x.code_hash === ss.pairing_hash) : undefined;
+      const refusedAction = (data.operator_actions ?? []).some((a) => a.session === session && a.kind === "refund_and_cancel");
+      if (refusedAction || (p && (p.state === "refused" || p.state === "seats_full" || p.state === "trial_refused"))) return "refused" as const;
+      if (ss.state === "completed") return ss.trial ? "trial" as const : "paid" as const;
+      return "pending" as const;
     }, false);
   }
 
@@ -1090,6 +1172,13 @@ export class SubscriptionStore {
       data.stripe_events.push(ev.id);
       if (data.stripe_events.length > MAX_STRIPE_EVENT_IDS) data.stripe_events.splice(0, data.stripe_events.length - MAX_STRIPE_EVENT_IDS);
       const subs = data.stripe_subs;
+      if (ev.xvcache_mark) {
+        const marks = (data.xvcache_marks ??= {});
+        const markAt = this.now().toISOString();
+        for (const id of ["subscription" in ev ? ev.subscription : undefined, ev.kind === "invoice_created" ? ev.invoice : undefined]) {
+          if (typeof id === "string" && id && !marks[id]) marks[id] = { at: markAt, event: ev.id };
+        }
+      }
       const bySub = (id?: string) => (id ? data.subscriptions.find((r) => r.stripe_subscription === id) : undefined);
       const byCustomer = (id?: string) => (id ? data.subscriptions.filter((r) => r.stripe_customer === id) : []);
       const setSubStatus = (subId: string, status: SubscriptionStatus, at: number, customer?: string, force = false): boolean => {
@@ -1098,6 +1187,8 @@ export class SubscriptionStore {
         if (cur && cur.status === "canceled" && status !== "canceled" && !force) return false; // canceled is final
         subs[subId] = { ...cur, status, at, customer: customer ?? cur?.customer }; // keep trial_origin / charged / price_ids
         const rec = bySub(subId);
+        // Oracle phase 3 (point 3): a trial Stripe charged without consent stays ENDED for XVcache whatever Stripe says next.
+        if (rec && subs[subId].charged_without_consent && status !== "canceled") return true;
         if (rec) {
           const wasLive = rec.status === "active" || rec.status === "trialing";
           rec.status = status;
@@ -1141,6 +1232,11 @@ export class SubscriptionStore {
         const evSession = ev.kind === "checkout_completed" || ev.kind === "payment_rejected" ? ev.session : undefined;
         const same = data.operator_actions.find((x) => x.kind === kind && x.reason === reason && (o.subscription ? x.subscription === o.subscription : evSession ? x.session === evSession : open(x)));
         if (same) return same;
+        // Oracle phase 3 (point 1): ONE open refund_and_cancel per subscription, whatever the reason that found it.
+        if (kind === "refund_and_cancel" && o.subscription) {
+          const openRefund = data.operator_actions.find((x) => x.kind === "refund_and_cancel" && x.subscription === o.subscription && open(x));
+          if (openRefund) return openRefund;
+        }
         const a: OperatorAction = {
           id: "act_" + randomBytes(8).toString("hex"), at: nowIso, kind, reason,
           priority: o.priority ?? "high", owner,
@@ -1369,7 +1465,13 @@ export class SubscriptionStore {
               // Arbitrage (e): a trial is never charged by consent (a conversion is a NEW subscription) → money taken
               // without consent: human refund + cancellation, never a seat, never automatic.
               conversionAction = queueAction("refund_and_cancel", "trial_charged_without_conversion", { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] });
-              if (r0) r0.launch_overflow_at ??= nowIso;
+              subs[ev.subscription].charged_without_consent = true;
+              if (r0) {
+                r0.launch_overflow_at ??= nowIso;
+                // No automatic conversion: the trial access ends exactly as if the charge had been stopped (existing proofs
+                // stay reachable through the post-termination window); the human refunds and cancels.
+                if (r0.status !== "canceled") { r0.status = "canceled"; r0.ended_at ??= nowIso; }
+              }
               seatNote = ":trial_charged_without_conversion";
             } else if (r0) {
               r0.paid_at ??= nowIso;
@@ -1456,6 +1558,13 @@ export class SubscriptionStore {
             return withLinkActions({ duplicate: false, applied: `checkout_terminal:${ev.state}:reservation_released` });
           }
           return { duplicate: false, applied: `checkout_terminal:${ev.state}` };
+        }
+        case "customer_card": {
+          // A card on the customer of a trial: no renewal at the end of the trial (cancel_at_period_end), at once.
+          const trials = Object.entries(subs).filter(([, st]) => ev.customer && st.customer === ev.customer && st.trial_origin && st.status === "trialing" && !st.charged);
+          if (!trials.length) return { duplicate: false, applied: "customer_card:no_trial" };
+          const operator_actions = trials.map(([sub]) => queueAction("stop_trial_charges", "trial_card_added", { subscription: sub, priority: "urgent" }));
+          return { duplicate: false, applied: `customer_card:stop_trial_charges:${operator_actions.length}`, operator_actions };
         }
         case "dispute": {
           const recs = byCustomer(ev.customer);

@@ -4,7 +4,8 @@ import { PAIRING_TTL_MS, checkoutRef, type BillingEvent, type BillingResult, typ
 import { isPaidPlanId, type Billing, type CheckoutRequest, type CheckoutResult } from "./plans.js";
 import { checkPaidCheckout, loadStripePriceTableFromEnv, priceCheckLogFields, type PriceTable, type PriceTableLoad } from "./stripe-price-table.js";
 import { isV1SaleablePlan, BILLING_ACTIONS_AUTOMATIC, PREVENTIVE_ACTIONS_AUTOMATIC, PRICE_INTERVAL_DEFAULT, LAUNCH_PLAN_ID } from "./v1-rules.js";
-import { StripeApiError, isTransientStripeError, type StripeServerApi } from "./stripe-server-api.js";
+import { StripeApiError, XvcacheMarkError, isTransientStripeError, type StripeServerApi, type StepDone } from "./stripe-server-api.js";
+export { XvcacheMarkError } from "./stripe-server-api.js";
 
 /**
  * L4 — Stripe billing for the hosted server, with no Stripe SDK and no Stripe secret key on the server:
@@ -37,6 +38,10 @@ export const HANDLED_EVENTS = [
   "invoice.paid",
   "invoice.payment_failed",
   "charge.dispute.created",
+  // Oracle phase 3 (point 3): a card added on the CUSTOMER of a trial (not on the subscription) → stop_trial_charges at
+  // once, days before the draft invoice, instead of relying on the ~1 h window after invoice.created.
+  "payment_method.attached",
+  "customer.updated",
 ] as const;
 
 export type SignatureCheck = { ok: true } | { ok: false; reason: string };
@@ -136,6 +141,11 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         customer: idOf(o.customer), amount_due: intOf(o.amount_due), billing_reason: typeof o.billing_reason === "string" ? o.billing_reason : undefined,
         invoice: typeof o.id === "string" ? o.id : undefined,
       };
+    case "payment_method.attached":
+      return idOf(o.customer) ? { id, created, kind: "customer_card", customer: idOf(o.customer) } : { id, created, kind: "ignored", type: String(evt.type) };
+    case "customer.updated":
+      return (o.invoice_settings?.default_payment_method || o.default_source) && typeof o.id === "string"
+        ? { id, created, kind: "customer_card", customer: o.id } : { id, created, kind: "ignored", type: String(evt.type) };
     case "charge.dispute.created":
       return { id, created, kind: "dispute", charge: idOf(o.charge), customer: idOf(o.customer) ?? idOf(o.charge?.customer) };
     default:
@@ -272,6 +282,8 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
   try { evt = JSON.parse(raw.toString("utf8")); } catch { reply(400, { ok: false, error: "invalid json" }); return; }
   if (typeof evt.id !== "string" || typeof evt.type !== "string") { reply(400, { ok: false, error: "not an event" }); return; }
   const norm = normalizeStripeEvent(evt);
+  // Oracle phase 3 (point 2): remember, per Stripe object, that a SIGNED event carried the XVcache mark.
+  if (norm.kind !== "ignored" && hasXvcacheMarker(evt)) norm.xvcache_mark = true;
   // Recette fix 5: livemode must match the price table for EVERY event type (checkout, subscriptions, invoices,
   // disputes…), so a test event can never cancel / activate / pay a live subscription and vice versa. Limitation: without
   // a valid table, non-checkout events are processed as before (paid checkouts are refused anyway).
@@ -301,7 +313,7 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
     log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, price_check: "rejected", reason, money_rejected: true, ...extra });
     let rr: BillingResult;
     try {
-      rr = await o.store.applyBillingEvent({ id: evt.id, created: norm.created, kind: "payment_rejected", reason, ...(n.session ? { session: n.session } : {}), ref: n.ref ?? null, ...(subscription ? { subscription } : {}), ...(n.customer ? { customer: n.customer } : {}), ...(typeof n.amount_total === "number" ? { amount: n.amount_total } : {}), ...(n.currency ? { currency: n.currency } : {}) });
+      rr = await o.store.applyBillingEvent({ id: evt.id, created: norm.created, kind: "payment_rejected", reason, ...(norm.xvcache_mark ? { xvcache_mark: true } : {}), ...(n.session ? { session: n.session } : {}), ref: n.ref ?? null, ...(subscription ? { subscription } : {}), ...(n.customer ? { customer: n.customer } : {}), ...(typeof n.amount_total === "number" ? { amount: n.amount_total } : {}), ...(n.currency ? { currency: n.currency } : {}) });
     } catch (e) {
       log({ ok: false, event: evt.id, type: evt.type, error: e instanceof Error ? e.message : String(e) });
       reply(500, { ok: false, error: "store error" });
@@ -407,10 +419,10 @@ async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptio
     + `: ${auto ? "executing" : "to do by hand (xvcache-remote --billing-actions)"}`;
   log({ ok: false, operator_alert: true, event: evt.id, type: evt.type, action: a.id, kind: a.kind, reason: a.reason, priority: a.priority, due_before: a.due_before, subscription: a.subscription, status: a.status, automatic: auto, ...(lastChance ? { last_chance: true } : {}) });
   try { (o.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(msg); } catch { /* alerting must not break the webhook */ }
-  if (!auto || a.status !== "pending") return;
+  if (!auto || a.status !== "pending" || a.needs_human) return;
   if (preventive) { await runPreventive(a, { store: o.store, stripeServerApi: o.stripeServerApi!, log, onOperatorAlert: o.onOperatorAlert }); return; }
   try {
-    await o.billingActions!.setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
+    await guardStripeBillingActions(o.billingActions!, o.store).setLaunchPaymentLinkActive(a, a.kind === "reactivate_launch_payment_link");
     await o.store.markOperatorAction(a.id, { ok: true });
     a.status = "executed";
   } catch (e) {
@@ -420,48 +432,91 @@ async function operatorAction(a: OperatorAction, evt: Obj, o: StripeWebhookOptio
 }
 
 type PreventiveDeps = { store: SubscriptionStore; stripeServerApi: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void };
-const preventiveInFlight = new Set<string>();
+/** In-flight preventive actions, per store (one process may host several servers in tests). */
+const preventiveInFlightByStore = new WeakMap<SubscriptionStore, Set<string>>();
+const inFlightOf = (store: SubscriptionStore): Set<string> => {
+  let s = preventiveInFlightByStore.get(store);
+  if (!s) { s = new Set(); preventiveInFlightByStore.set(store, s); }
+  return s;
+};
+
+/**
+ * Oracle phase 3 (point 2): the ONE place every Stripe mutation of the server goes through. Nothing is sent for an object
+ * whose XVcache mark was never seen on a signed webhook event (a subscription created outside XVcache, even on a dedicated
+ * account): XvcacheMarkError, never retried, the action is handed to a human. Creating a Checkout Session is not a mutation
+ * of an existing object (the session carries the mark itself).
+ */
+export function guardStripeServerApi(api: StripeServerApi, store: SubscriptionStore): StripeServerApi {
+  const need = async (sub: string) => { if (!(await store.xvcacheMarked(sub))) throw new XvcacheMarkError(sub); };
+  return {
+    createCheckoutSession: (p) => api.createCheckoutSession(p),
+    async stopTrialInvoice(invoice: string, subscription: string, fromStep?: number, onStepDone?: StepDone) {
+      await need(subscription);
+      return api.stopTrialInvoice(invoice, subscription, fromStep, onStepDone);
+    },
+    async stopTrialCharges(subscription: string) { await need(subscription); return api.stopTrialCharges(subscription); },
+    async cancelTrialSubscription(subscription: string) { await need(subscription); return api.cancelTrialSubscription(subscription); },
+  };
+}
+/** Same guard for the human-decided actions (StripeBillingActions): the action's subscription must carry a verified mark. */
+export function guardStripeBillingActions(actions: StripeBillingActions, store: SubscriptionStore): StripeBillingActions {
+  const need = async (a: OperatorAction) => { if (!a.subscription || !(await store.xvcacheMarked(a.subscription))) throw new XvcacheMarkError(a.subscription ?? "payment link"); };
+  return {
+    async stopFutureCharges(a) { await need(a); return actions.stopFutureCharges(a); },
+    async refundAndCancel(a) { await need(a); return actions.refundAndCancel(a); },
+    async endTrialWithoutCharge(a) { await need(a); return actions.endTrialWithoutCharge(a); },
+    async switchToEssentielWithConsent(a) { await need(a); return actions.switchToEssentielWithConsent(a); },
+    async setLaunchPaymentLinkActive(a, active) { await need(a); return actions.setLaunchPaymentLinkActive(a, active); },
+  };
+}
+
 /**
  * Recette phase 3 (écart 2): one attempt of a preventive action. 429 / 5xx / network → stays pending with a growing,
  * bounded retry delay (the chain resumes at the failing step); retries exhausted or a non-transient error → URGENT human.
+ * Oracle phase 3 (point 3): every finished step is written to the store at once (steps_done), so a restart resumes there.
  */
 async function runPreventive(a: OperatorAction, d: PreventiveDeps): Promise<void> {
-  if (preventiveInFlight.has(a.id)) return;
-  preventiveInFlight.add(a.id);
+  const inFlight = inFlightOf(d.store);
+  if (inFlight.has(a.id)) return;
+  inFlight.add(a.id);
   const log = d.log ?? ((l) => process.stderr.write(`xvcache-billing ${JSON.stringify(l)}\n`));
+  const api = guardStripeServerApi(d.stripeServerApi, d.store);
   try {
     try {
       if (a.kind === "void_trial_invoice") {
         if (!a.invoice) throw new StripeApiError("no invoice id on the action", 400, 0);
-        await d.stripeServerApi.stopTrialInvoice(a.invoice, a.subscription!, a.steps_done ?? 0);
-      } else if (a.kind === "stop_trial_charges") await d.stripeServerApi.stopTrialCharges(a.subscription!);
-      else await d.stripeServerApi.cancelTrialSubscription(a.subscription!);
+        await api.stopTrialInvoice(a.invoice, a.subscription!, a.steps_done ?? 0, (n) => d.store.recordPreventiveStep(a.id, n));
+      } else if (a.kind === "stop_trial_charges") await api.stopTrialCharges(a.subscription!);
+      else await api.cancelTrialSubscription(a.subscription!);
       await d.store.recordPreventiveAttempt(a.id, { ok: true });
       a.status = "executed";
       log({ ok: true, operator_action_executed: true, action: a.id, kind: a.kind, subscription: a.subscription, attempt: (a.attempts ?? 0) + 1 });
     } catch (e) {
       const transient = isTransientStripeError(e);
       const status = e instanceof StripeApiError ? e.status : undefined;
-      const step = e instanceof StripeApiError ? e.step : undefined;
-      const u = await d.store.recordPreventiveAttempt(a.id, { ok: false, transient, error: `${status ?? "network"}: ${e instanceof Error ? e.message : String(e)}`, ...(step !== undefined ? { step } : {}) });
+      const unmarked = e instanceof XvcacheMarkError;
+      const step = e instanceof StripeApiError && !unmarked ? e.step : undefined;
+      const u = await d.store.recordPreventiveAttempt(a.id, { ok: false, transient, error: unmarked ? "xvcache_mark_not_verified" : `${status ?? "network"}: ${e instanceof Error ? e.message : String(e)}`, ...(step !== undefined ? { step } : {}) });
       if (u) Object.assign(a, u);
-      log({ ok: false, operator_action_retry: !u?.needs_human, action: a.id, kind: a.kind, subscription: a.subscription, http_status: status ?? null, step: step ?? null, attempts: u?.attempts, next_attempt_at: u?.next_attempt_at ?? null, needs_human: u?.needs_human === true });
+      log({ ok: false, operator_action_retry: !u?.needs_human, action: a.id, kind: a.kind, subscription: a.subscription, http_status: status ?? null, step: step ?? null, attempts: u?.attempts, next_attempt_at: u?.next_attempt_at ?? null, needs_human: u?.needs_human === true, ...(unmarked ? { xvcache_mark: "not_verified" } : {}) });
       if (u?.needs_human) {
-        const why = transient ? `retries exhausted after ${u.attempts} attempts (last: HTTP ${status ?? "network"})` : `Stripe refused it (HTTP ${status ?? "?"}, not retried)`;
+        const why = unmarked ? "XVcache mark not verified on this Stripe object: the server made NO Stripe call (created outside XVcache, or data from an older version); check it in the Stripe Dashboard"
+          : transient ? `retries exhausted after ${u.attempts} attempts (last: HTTP ${status ?? "network"})` : `Stripe refused it (HTTP ${status ?? "?"}, not retried)`;
         try { (d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n")))(`[XVcache] URGENT operator action ${a.kind} subscription=${a.subscription}${a.invoice ? ` invoice=${a.invoice}` : ""}: ${why}; a human must do it now in the Stripe Dashboard (xvcache-remote --billing-actions)`); } catch { /* never break */ }
       }
     }
   } finally {
-    preventiveInFlight.delete(a.id);
+    inFlight.delete(a.id);
   }
 }
 
 /** Runs the preventive actions whose retry time has come. Returns the number of attempts made. Idempotent. */
-export async function retryPreventiveActions(d: PreventiveDeps): Promise<number> {
-  const due = await d.store.duePreventiveActions(PREVENTIVE_ACTION_KINDS);
+export async function retryPreventiveActions(d: PreventiveDeps & { startup?: boolean }): Promise<number> {
+  const due = await d.store.duePreventiveActions(PREVENTIVE_ACTION_KINDS, { startup: d.startup });
+  const inFlight = inFlightOf(d.store);
   let n = 0;
   for (const a of due) {
-    if (!a.subscription || preventiveInFlight.has(a.id)) continue;
+    if (!a.subscription || inFlight.has(a.id)) continue;
     await runPreventive(a, d);
     n++;
   }
@@ -489,4 +544,28 @@ export function paymentLinkBilling(url: string | undefined, now: () => Date = ()
 /** True for a Stripe TEST payment link (buy.stripe.com/test_…). */
 export function isTestPaymentLink(url: string | undefined): boolean {
   return !!url && /^https:\/\/buy\.stripe\.com\/test_/.test(url);
+}
+
+/**
+ * Oracle phase 3 (points 1 and 3): reconciliation when the server starts.
+ * 1. Every open action a human must see (urgent, handed to a human, or a refund) is announced again from the store file
+ *    (an alert is not durable, the file is), with "OVERDUE" when its deadline passed while the server was down.
+ * 2. With the executor wired: every pending preventive action is (re)tried now — never attempted, interrupted in the middle
+ *    of a chain (resumes at steps_done), or waiting for a retry.
+ * Late Stripe events (redelivered for up to 3 days) then go through the normal, idempotent webhook path.
+ */
+export async function reconcileBillingOnStartup(d: { store: SubscriptionStore; stripeServerApi?: StripeServerApi; log?: WebhookLog; onOperatorAlert?: (m: string) => void; now?: () => number }): Promise<{ open_actions: number; overdue: number; retried: number }> {
+  const alert = d.onOperatorAlert ?? ((m: string) => process.stderr.write(m + "\n"));
+  const now = d.now?.() ?? d.store.clock().getTime();
+  const open = await d.store.openActionsToAnnounce();
+  let overdue = 0;
+  for (const a of open) {
+    const late = Date.parse(a.due_before) <= now;
+    if (late) overdue++;
+    try {
+      alert(`[XVcache] startup: open operator action ${a.id} ${a.kind} (${a.reason}${a.rejected_reason ? `: ${a.rejected_reason}` : ""}) subscription=${a.subscription ?? "-"}${a.invoice ? ` invoice=${a.invoice}` : ""} priority=${a.priority}${a.needs_human ? " needs_human" : ""} due_before=${a.due_before}${late ? " OVERDUE (deadline passed while the server was down: check Stripe now, a charge may have happened)" : ""} — still to do (xvcache-remote --billing-actions)`);
+    } catch { /* never break the start */ }
+  }
+  const retried = d.stripeServerApi ? await retryPreventiveActions({ store: d.store, stripeServerApi: d.stripeServerApi, log: d.log, onOperatorAlert: d.onOperatorAlert, startup: true }) : 0;
+  return { open_actions: open.length, overdue, retried };
 }

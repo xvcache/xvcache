@@ -143,7 +143,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.completed"
+   "type": "checkout.session.completed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_lien",
+    "completion": "reelle",
+    "note": "Payment Link réel payé dans Chrome (cartes de test), événements réels"
+   }
   },
   "p3_9d_sub_created": {
    "api_version": "2026-02-25.clover",
@@ -359,7 +365,13 @@
     "id": null,
     "idempotency_key": "6a6dde23-cf8d-4812-aa00-cdcf551ae64e"
    },
-   "type": "customer.subscription.created"
+   "type": "customer.subscription.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_lien",
+    "completion": "reelle",
+    "note": "Payment Link réel payé dans Chrome (cartes de test), événements réels"
+   }
   },
   "p3_9d_invoice_paid_2900": {
    "api_version": "2026-02-25.clover",
@@ -553,7 +565,13 @@
     "id": null,
     "idempotency_key": "6a6dde23-cf8d-4812-aa00-cdcf551ae64e"
    },
-   "type": "invoice.paid"
+   "type": "invoice.paid",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_lien",
+    "completion": "reelle",
+    "note": "Payment Link réel payé dans Chrome (cartes de test), événements réels"
+   }
   },
   "p3_4a_checkout_launch_link": {
    "api_version": "2026-02-25.clover",
@@ -695,7 +713,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.completed"
+   "type": "checkout.session.completed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_lien",
+    "completion": "reelle",
+    "note": "Payment Link réel payé dans Chrome (cartes de test), événements réels"
+   }
   },
   "p3_4b_checkout_essentiel_link": {
    "api_version": "2026-02-25.clover",
@@ -837,7 +861,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.completed"
+   "type": "checkout.session.completed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_lien",
+    "completion": "reelle",
+    "note": "Payment Link réel payé dans Chrome (cartes de test), événements réels"
+   }
   },
   "p3_f0_checkout_server_launch": {
    "api_version": "2026-02-25.clover",
@@ -984,7 +1014,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.completed"
+   "type": "checkout.session.completed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_session_serveur",
+    "completion": "reelle",
+    "note": "vraie session serveur payée sur la page Checkout, événements réels"
+   }
   },
   "p3_f0_sub_created": {
    "api_version": "2026-02-25.clover",
@@ -1204,7 +1240,13 @@
     "id": null,
     "idempotency_key": "40a8a626-b644-4768-a2d5-1d9d4594ff8d"
    },
-   "type": "customer.subscription.created"
+   "type": "customer.subscription.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_session_serveur",
+    "completion": "reelle",
+    "note": "vraie session serveur payée sur la page Checkout, événements réels"
+   }
   },
   "p3_tb_checkout_conversion": {
    "api_version": "2026-02-25.clover",
@@ -1352,7 +1394,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.completed"
+   "type": "checkout.session.completed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_session_serveur",
+    "completion": "reelle",
+    "note": "vraie session serveur payée sur la page Checkout, événements réels"
+   }
   },
   "p3_f1_expired_server_launch": {
    "api_version": "2026-02-25.clover",
@@ -1479,7 +1527,13 @@
     "id": "req_bnycXT2uM3g0P9",
     "idempotency_key": "e33dd650-ea10-4713-ad23-709e0a652cf8"
    },
-   "type": "checkout.session.expired"
+   "type": "checkout.session.expired",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "checkout_reel_session_serveur",
+    "completion": "sans_objet",
+    "note": "vraie session serveur jamais complétée (expiration), événement réel"
+   }
   },
   "p3_expired_after_completion_trial": {
    "api_version": "2026-02-25.clover",
@@ -1605,7 +1659,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "checkout.session.expired"
+   "type": "checkout.session.expired",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_tc4_sub_created_trial": {
    "api_version": "2026-02-25.clover",
@@ -1806,7 +1866,13 @@
     "id": "req_jiGdrzOCQkzQJh",
     "idempotency_key": "6b8c57cf-bd13-45b9-926c-d9e2cc832e39"
    },
-   "type": "customer.subscription.created"
+   "type": "customer.subscription.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_tc4_trial_will_end": {
    "id": "evt_1UfKFcCz8d2UHOH9K5y9BrzH",
@@ -2007,7 +2073,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.trial_will_end"
+   "type": "customer.subscription.trial_will_end",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_tc4_sub_updated_card": {
    "id": "evt_1UfKFdCz8d2UHOH961Y36nsF",
@@ -2284,7 +2356,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.updated"
+   "type": "customer.subscription.updated",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_tc4_invoice_created_draft": {
    "id": "evt_1UfKFdCz8d2UHOH99UtvgvjR",
@@ -2458,7 +2536,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "invoice.created"
+   "type": "invoice.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_tc4_sub_deleted": {
    "api_version": "2026-02-25.clover",
@@ -2659,7 +2743,13 @@
     "id": "req_zSLBXktM33uUhA",
     "idempotency_key": null
    },
-   "type": "customer.subscription.deleted"
+   "type": "customer.subscription.deleted",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_temoin_sub_created": {
    "api_version": "2026-02-25.clover",
@@ -2859,7 +2949,13 @@
     "id": "req_iDwu07Bo3GA12O",
     "idempotency_key": "2ef799b0-cb31-479b-8bb6-ddb030438b12"
    },
-   "type": "customer.subscription.created"
+   "type": "customer.subscription.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "temoin_hors_xvcache",
+    "completion": "sans_objet",
+    "note": "abonnement témoin créé par l'API hors XVcache (aucun checkout) ; événement réel"
+   }
   },
   "p3_temoin_trial_will_end": {
    "api_version": "2026-02-25.clover",
@@ -3059,7 +3155,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.trial_will_end"
+   "type": "customer.subscription.trial_will_end",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "temoin_hors_xvcache",
+    "completion": "sans_objet",
+    "note": "abonnement témoin créé par l'API hors XVcache (aucun checkout) ; événement réel"
+   }
   },
   "p3_temoin_invoice_created_draft": {
    "api_version": "2026-02-25.clover",
@@ -3231,7 +3333,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "invoice.created"
+   "type": "invoice.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "temoin_hors_xvcache",
+    "completion": "sans_objet",
+    "note": "abonnement témoin créé par l'API hors XVcache (aucun checkout) ; événement réel"
+   }
   },
   "p3_temoin_invoice_paid_0": {
    "api_version": "2026-02-25.clover",
@@ -3403,7 +3511,13 @@
     "id": "req_iDwu07Bo3GA12O",
     "idempotency_key": "2ef799b0-cb31-479b-8bb6-ddb030438b12"
    },
-   "type": "invoice.paid"
+   "type": "invoice.paid",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "temoin_hors_xvcache",
+    "completion": "sans_objet",
+    "note": "abonnement témoin créé par l'API hors XVcache (aucun checkout) ; événement réel"
+   }
   },
   "p3_p1_invoice_payment_failed": {
    "api_version": "2026-02-25.clover",
@@ -3577,7 +3691,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "invoice.payment_failed"
+   "type": "invoice.payment_failed",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p3_p1_sub_past_due": {
    "api_version": "2026-02-25.clover",
@@ -3781,7 +3901,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.updated"
+   "type": "customer.subscription.updated",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "session_serveur_horloge",
+    "completion": "synthetique",
+    "note": "vraie session serveur, mais complétion SYNTHÉTIQUE (page Checkout d'horloge non pilotable) ; cet événement-ci est réel"
+   }
   },
   "p2t_trial_cancel_sub_created": {
    "api_version": "2026-02-25.clover",
@@ -3981,7 +4107,13 @@
     "id": "req_X78HHpCfsf2obb",
     "idempotency_key": "d0db7fe7-3886-42e0-af46-577f97a65545"
    },
-   "type": "customer.subscription.created"
+   "type": "customer.subscription.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "abonnement_api_horloge",
+    "completion": "synthetique",
+    "note": "abonnement créé par l'API sur une horloge de test ; checkout.session.completed SYNTHÉTIQUE (copie signée localement, hors fixture) ; cet événement-ci est réel"
+   }
   },
   "p2t_trial_cancel_trial_will_end": {
    "api_version": "2026-02-25.clover",
@@ -4181,7 +4313,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.trial_will_end"
+   "type": "customer.subscription.trial_will_end",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "abonnement_api_horloge",
+    "completion": "synthetique",
+    "note": "abonnement créé par l'API sur une horloge de test ; checkout.session.completed SYNTHÉTIQUE (copie signée localement, hors fixture) ; cet événement-ci est réel"
+   }
   },
   "p2t_trial_cancel_sub_deleted": {
    "api_version": "2026-02-25.clover",
@@ -4381,7 +4519,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "customer.subscription.deleted"
+   "type": "customer.subscription.deleted",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "abonnement_api_horloge",
+    "completion": "synthetique",
+    "note": "abonnement créé par l'API sur une horloge de test ; checkout.session.completed SYNTHÉTIQUE (copie signée localement, hors fixture) ; cet événement-ci est réel"
+   }
   },
   "p2t_trial_charged_invoice_created_draft": {
    "api_version": "2026-02-25.clover",
@@ -4553,7 +4697,13 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "invoice.created"
+   "type": "invoice.created",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "abonnement_api_horloge",
+    "completion": "synthetique",
+    "note": "abonnement créé par l'API sur une horloge de test ; checkout.session.completed SYNTHÉTIQUE (copie signée localement, hors fixture) ; cet événement-ci est réel"
+   }
   },
   "p2t_trial_charged_invoice_paid_1900": {
    "api_version": "2026-02-25.clover",
@@ -4725,7 +4875,14 @@
     "id": null,
     "idempotency_key": null
    },
-   "type": "invoice.paid"
+   "type": "invoice.paid",
+   "_provenance": {
+    "evenement_stripe": "reel",
+    "parcours": "abonnement_api_horloge",
+    "completion": "synthetique",
+    "note": "abonnement créé par l'API sur une horloge de test ; checkout.session.completed SYNTHÉTIQUE (copie signée localement, hors fixture) ; cet événement-ci est réel"
+   }
   }
- }
+ },
+ "_provenance_legende": "Chaque événement porte _provenance (ajouté localement, jamais envoyé par Stripe ; les tests le retirent avant de signer). evenement_stripe=reel : charge utile réelle du bac à sable (stripe listen / GET /v1/events). parcours : checkout_reel_lien | checkout_reel_session_serveur | abonnement_api_horloge | session_serveur_horloge | temoin_hors_xvcache. completion : reelle (checkout.session.completed réel du même parcours) | synthetique (la complétion du parcours a été simulée : copie signée localement, absente des fixtures) | sans_objet. Les complétions construites par les tests (fonction completed()) sont toujours SYNTHÉTIQUES."
 }

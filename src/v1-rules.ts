@@ -220,7 +220,19 @@ export const CONSENT_REQUIRED_TEXTS = Object.freeze({
   },
 });
 
-/** Pages shown by the server at the end of a Stripe Checkout (success_url / cancel_url). DRAFT — to be reviewed by Sophie. */
+/**
+ * Julien 24/11 15h54: the 14-day trial is allowed even when the 50 launch seats are taken; the trial reserves NO seat.
+ * At the paid subscription: €19 if a seat is free, otherwise €29 with explicit consent; without consent, no charge.
+ * Shown from the trial sign-up on (launch trials). DRAFT — to be reviewed by Sophie.
+ */
+export const LAUNCH_TRIAL_NOTICE_TEXTS = Object.freeze({
+  fr: "Essai gratuit de 14 jours, sans carte. Le tarif de lancement à 19 € HT par mois n'est pas garanti pendant l'essai : aucune place n'est réservée. Si vous souscrivez, ce sera 19 € HT par mois si une place est encore libre à ce moment-là ; sinon, l'offre Essentiel à 29 € HT par mois vous sera proposée, et elle ne sera prise qu'avec votre accord explicite. Sans accord, aucun prélèvement.",
+  en: "14-day free trial, no card. The launch price of €19 excl. VAT per month is not guaranteed during the trial: no seat is reserved. If you subscribe, it will be €19 excl. VAT per month if a seat is still free at that time; otherwise the Essentiel plan at €29 excl. VAT per month will be offered, and only with your explicit consent. Without consent, nothing is charged.",
+});
+export function launchTrialNotice(lang: string | undefined): string {
+  return (lang ?? "").toLowerCase().startsWith("fr") ? LAUNCH_TRIAL_NOTICE_TEXTS.fr : LAUNCH_TRIAL_NOTICE_TEXTS.en;
+}
+
 /** CONSENT_REQUIRED message fields in the human's language (fr when fr, English otherwise; message_en always kept). */
 export function consentRequiredMessage(kind: "upgrade" | "essentiel", lang: string | undefined): { message_localized: string; message_lang: "fr" | "en"; message_en: string } {
   const t = CONSENT_REQUIRED_TEXTS[kind];
@@ -228,10 +240,26 @@ export function consentRequiredMessage(kind: "upgrade" | "essentiel", lang: stri
   return { message_localized: fr ? t.fr : t.en, message_lang: fr ? "fr" : "en", message_en: t.en };
 }
 
+/**
+ * Oracle phase 3 (point 4): /checkout/done shows the state of the session KNOWN BY THE SERVER (webhooks already received),
+ * never "success" on a mere return. DRAFT — to be reviewed by Sophie. No data of the session is ever shown.
+ */
+export const CHECKOUT_DONE_PAGES = Object.freeze({
+  pending: { fr: { title: "Paiement en cours de confirmation", body: "Nous attendons la confirmation de Stripe. Cette page se met à jour toute seule. Vous pouvez aussi la fermer : si le paiement est confirmé, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique." } },
+  paid: { fr: { title: "Paiement confirmé", body: "Stripe nous a confirmé le paiement. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  trial: { fr: { title: "Essai gratuit enregistré", body: "Votre essai est enregistré et aucun paiement n'a été pris. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  failed: { fr: { title: "Paiement non abouti", body: "Le paiement n'a pas abouti ou la page de paiement a expiré. Aucune clé n'a été émise. Pour réessayer, demandez-le de nouveau à votre assistant." } },
+  refused: { fr: { title: "Paiement non accepté", body: "Ce paiement n'a pas pu être accepté et aucune clé n'a été émise. Si vous avez été débité, l'opérateur procède au remboursement. Vous pouvez fermer cette page." } },
+  unknown: { fr: { title: "Retour de la page de paiement", body: "Nous ne pouvons pas encore indiquer l'état de ce paiement. S'il est confirmé par Stripe, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+});
+export type CheckoutDoneState = keyof typeof CHECKOUT_DONE_PAGES;
+/** Seconds between two automatic reloads of the "pending" page. */
+export const CHECKOUT_DONE_REFRESH_SECONDS = 10;
+
+/** Pages shown by the server at the end of a Stripe Checkout (success_url / cancel_url). DRAFT — to be reviewed by Sophie. */
 export const CHECKOUT_RETURN_PAGES = Object.freeze({
-  done: {
-    fr: { title: "Merci, c'est enregistré", body: "Stripe nous transmet la confirmation. Votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." },
-  },
+  /** Without a known session: the neutral page (never a success claim). */
+  done: CHECKOUT_DONE_PAGES.unknown,
   cancel: {
     fr: { title: "Paiement non effectué", body: "Aucun paiement n'a été effectué. Vous pouvez fermer cette page ; pour reprendre, demandez-le de nouveau à votre assistant." },
   },

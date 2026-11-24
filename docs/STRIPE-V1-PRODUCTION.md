@@ -16,6 +16,8 @@ Tous obligatoires (`HANDLED_EVENTS` dans `src/stripe-webhook.ts`) :
 - `invoice.paid`
 - `invoice.payment_failed`
 - `charge.dispute.created`
+- `payment_method.attached` — carte ajoutée sur le CLIENT d'un essai → `stop_trial_charges` tout de suite (Oracle phase 3)
+- `customer.updated` — moyen de paiement par défaut du client (même raison)
 
 Ne jamais faire pointer un endpoint de test vers la production.
 
@@ -67,6 +69,66 @@ Permissions à cocher sur la clé restreinte :
 - **Liens de paiement du lancement** : le serveur ne crée plus d'action « désactiver / réactiver le Payment Link » (ventes par sessions serveur uniquement). Le lien historique reste à désactiver à la main (section 5).
 - `/checkout/done` et `/checkout/cancel` répondent par une page simple en français (aucune donnée de la session affichée).
 
+### 2 quater. Relecture de l'Oracle (phase 3) — ce que le serveur fait en plus
+
+- **Permissions inchangées** : aucune lecture Stripe n'a été ajoutée. `/checkout/done` n'appelle pas Stripe ; il lit l'état que les webhooks ont déjà apporté. La liste « Checkout Sessions / Invoices / Subscriptions : Write, tout le reste : None » reste la même. (Si un jour on lit une Checkout Session, il faudra ajouter Checkout Sessions : Read, ce qui est déjà couvert par Write chez Stripe, à vérifier avec une vraie `rk_`.)
+- **Garde de marque (point 2)** : toute mutation Stripe du serveur (auto_advance, finalize, void, DELETE / cancel_at_period_end d'abonnement, et les actions humaines outillées) passe par un garde unique (`guardStripeServerApi`, `guardStripeBillingActions`). Il refuse, SANS appel Stripe, tout objet dont la marque XVcache n'a jamais été vue sur un événement webhook signé (métadonnée `xvcache_origin`, `plan_id` XVcache, `price_id`, ou référence `xvr_…`). L'action passe alors à un humain (URGENTE, alerte « XVcache mark not verified »). Cela vaut même sur un compte dédié.
+- **Actions durables (point 1)** : chaque action est écrite dans le fichier du store (écriture atomique : fichier temporaire, fsync, renommage) avant la réponse 200 au webhook. Elle est relue au redémarrage, visible par `xvcache-remote --billing-actions`, et annoncée de nouveau par alerte à chaque démarrage tant qu'elle est ouverte (« startup: open operator action … », « OVERDUE » si l'échéance est passée pendant l'arrêt). Une seule `refund_and_cancel` ouverte par abonnement, quelle que soit la raison qui l'a créée.
+- **Arrêt de facture durable (point 3)** : chaque étape réussie de la chaîne auto_advance → finalize → void → DELETE est écrite aussitôt (`steps_done`). Au démarrage, la réconciliation relance toutes les actions préventives en attente (jamais tentées, interrompues au milieu, ou en attente de nouvelle tentative), à partir de l'étape enregistrée.
+- **Carte sur le client (point 3)** : `payment_method.attached` et `customer.updated` (moyen de paiement par défaut) déclenchent `stop_trial_charges` (cancel_at_period_end) sur les essais de ce client, sans attendre `invoice.created`.
+- **Page `/checkout/done` (point 4)** : `success_url` vaut `…/checkout/done?session_id={CHECKOUT_SESSION_ID}`. La page montre l'état connu du serveur : en attente (rechargement toutes les 10 s), payé, essai enregistré, non abouti, non accepté, ou inconnu. Elle n'affiche jamais « succès » sur un simple retour, ni aucune donnée de la session.
+
+### 2 quinquies. Serveur arrêté au moment critique, ou pendant tout le délai de 60 min (réponse honnête)
+
+Rappel Stripe : pour une facture de renouvellement (fin d'essai), Stripe envoie `invoice.created` (brouillon), attend **environ 1 h**, puis finalise la facture et tente le prélèvement **si un moyen de paiement existe**. Sans moyen de paiement, un essai créé par le serveur (`missing_payment_method=cancel`) est annulé par Stripe à la fin de l'essai, sans facture : **aucun risque**, même serveur éteint. Le risque n'existe que si une carte a été ajoutée pendant l'essai (sur le client ou sur l'abonnement) et que l'arrêt n'a pas eu lieu avant la fin de l'essai.
+
+**Ce que le code garantit (prouvé par tests, Stripe simulé)**
+- Si le webhook a répondu 200, l'action est sur disque : un redémarrage ne la perd pas (O1). Si le serveur meurt avant de répondre, Stripe relivre l'événement, et l'id d'événement déjà traité n'est jamais rejoué (idempotence, fenêtre des 5 000 derniers ids).
+- Panne entre deux étapes de la chaîne d'arrêt : reprise au démarrage à l'étape suivante, sans 2e finalize (O3a). Action en attente de nouvelle tentative avant l'arrêt : relancée au démarrage, et signalée « OVERDUE » si l'échéance est passée (O3d).
+- Panne avant `invoice.created`, avec la facture encore brouillon quand Stripe relivre : arrêt exécuté, carte sur l'abonnement ou sur le client, dans les deux ordres d'arrivée (O3b). Carte sur le client signalée par `payment_method.attached` / `customer.updated` : arrêt dès réception (O3f).
+- **Serveur indisponible pendant TOUT le délai** : Stripe finalise et prélève. À la reprise, quel que soit l'ordre des événements relivrés (O3c) :
+  - **aucune conversion côté XVcache** : l'accès d'essai est terminé (comme si l'essai avait fini sans prélèvement), aucune place de lancement n'est prise, et les événements suivants (« active ») ne le réactivent pas ;
+  - **une seule** action humaine URGENTE `refund_and_cancel` (raison `trial_charged_without_conversion`), alertée et annoncée de nouveau à chaque démarrage ;
+  - le void tardif refusé par Stripe passe à un humain (alerte).
+
+**Ce que le code NE garantit PAS**
+- Il **n'empêche pas** le prélèvement si le serveur (ou le réseau, ou l'endpoint webhook) est indisponible pendant tout le délai d'environ 1 h après `invoice.created` et qu'une carte est présente. Stripe prélève. **La seule protection restante est l'action humaine de remboursement et de résiliation à la reprise.** Le client est débité puis remboursé ; les frais Stripe de la transaction ne sont en général pas rendus, et le client peut contester le paiement entre-temps.
+- Il dépend de la relivraison des webhooks par Stripe. En mode live, Stripe réessaie pendant jusqu'à 3 jours ; dans un bac à sable ou en mode test, beaucoup moins longtemps. Au-delà, ou si Stripe désactive l'endpoint après des échecs répétés, les événements sont perdus : le serveur n'interroge jamais Stripe (aucune permission de lecture). Il faut alors renvoyer les événements depuis le Dashboard (Workbench → Événements → Renvoyer) ou relire les factures à la main.
+- L'idempotence garde les 5 000 derniers ids d'événements. Un événement relivré plus tard serait retraité ; les actions restent dédupliquées par abonnement.
+- Une carte ajoutée sur le client n'est vue tôt que si `payment_method.attached` / `customer.updated` sont bien abonnés et reçus ; sinon, seulement à `invoice.created`.
+
+**Réglages Stripe qui réduisent ce risque**
+1. Déjà imposés par le serveur : `payment_method_collection=if_required` et `trial_settings.end_behavior.missing_payment_method=cancel`. Sans carte, rien ne peut être prélevé.
+2. Portail client désactivé, ou sans « mettre à jour le moyen de paiement » pendant l'essai (section 5) : c'est le seul chemin normal pour ajouter une carte.
+3. **Proposition, NON appliquée (décision de Julien et de l'Oracle)** : poser `cancel_at_period_end=true` sur chaque abonnement d'essai dès sa création. Une conversion crée de toute façon un NOUVEL abonnement (arbitrage b) : l'essai n'a jamais à se renouveler. Stripe annulerait alors l'essai à sa fin sans facture, **même serveur éteint**. Coût : 1 appel Subscriptions Write de plus par essai, déjà couvert par la clé.
+4. Endpoint webhook surveillé (e-mails Stripe sur échecs de livraison) et serveur supervisé, avec redémarrage automatique.
+5. Alertes opérateur relayées hors du serveur (e-mail ou SMS), pour que l'action de remboursement soit traitée dans la journée.
+
+### 2 sexies. E-mail de clé non configuré : diagnostic et récupération
+
+Au démarrage, `xvcache-remote` écrit un diagnostic (et une alerte opérateur si le webhook est actif) :
+« KEY EMAIL NOT CONFIGURED … No customer can receive an API key … sales must stay closed », puis le reliquat (liens en file non envoyés, liens expirés sans envoi, clés sans lien) et la procédure. Configuré : une seule ligne avec les mêmes compteurs.
+
+Procédure de récupération :
+1. Renseigner `XVCACHE_KEY_EMAIL=on`, `XVCACHE_PUBLIC_URL` (https), `XVCACHE_EMAIL_FROM`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_EMAIL_API_TOKEN` (champs masqués de l'hébergeur).
+2. Redémarrer : les liens en file et non expirés sont envoyés au démarrage (reprise de la file).
+3. Pour chaque lien expiré sans envoi, ou chaque clé sans lien (`--billing-actions`, actions `send_key_link`) : `xvcache-remote --reissue-key <k_…>`. Une nouvelle clé est créée, l'ancienne est révoquée, et le lien est mis en file (avertissement si ce processus n'a pas l'e-mail). Le serveur l'envoie ensuite.
+4. Vérifier : `--billing-actions` ne doit plus contenir d'action `send_key_link` ouverte, et le diagnostic de démarrage doit afficher 0 lien en file.
+
+### 2 septies. Preuves : vrais parcours Checkout et complétions synthétiques
+
+Toutes les fixtures (`test/fixtures/stripe-sandbox-2026-11-24/*.json`) sont de **vrais événements** du bac à sable. Mais certains parcours n'ont jamais été complétés par une vraie page Checkout. Chaque événement porte donc un champ local `_provenance` (retiré par les tests avant signature) :
+
+| `parcours` | `completion` | Ce que c'est | Événements |
+|---|---|---|---|
+| `checkout_reel_lien` | `reelle` | Payment Link réel payé dans Chrome (cartes de test) | T1, T2, L1, 9d, 4a, 4b |
+| `checkout_reel_session_serveur` | `reelle` / `sans_objet` | vraie session serveur payée sur la page Checkout (F0, TB) ; F1 expirée sans paiement | F0, TB, F1 |
+| `session_serveur_horloge` | **`synthetique`** | vraie session serveur sur horloge, complétion SIMULÉE (copie signée localement), événements suivants réels | TC4, P1, session complétée puis expirée |
+| `abonnement_api_horloge` | **`synthetique`** | abonnement créé par l'API sur horloge, complétion SIMULÉE | H4, BH3, CH3 (p2t) |
+| `temoin_hors_xvcache` | `sans_objet` | abonnement témoin créé hors XVcache | témoin |
+
+Les fixtures ne contiennent **aucun** `checkout.session.completed` synthétique. En revanche, toutes les complétions construites dans les tests (fonction `completed()`) sont **synthétiques** : elles prouvent la logique du serveur, pas le comportement de la page Checkout. Le comportement réel de la page Checkout n'est prouvé que pour les parcours marqués `reelle`. En particulier, aucun essai sur horloge n'a été complété par une vraie page Checkout, et la fin d'essai réelle avec une carte n'a été observée que sur ces parcours synthétiques.
+
 ## 3. Prix (configuration, pas de code)
 - Table de prix (`XVCACHE_STRIPE_PRICE_TABLE` ou `_JSON`) : une ligne par offre, `amount`, `currency: "eur"`, `interval: "month"`.
 - Bac à sable recette : Essentiel 29 € = `price_1UfGnFCz8d2UHOH9Z8NL4LxY`, lancement 19 € = `price_1UfGnHCz8d2UHOH9ZH4Lo7Kz`. Production : prix live équivalents, créés par un humain.
@@ -76,6 +138,7 @@ Permissions à cocher sur la clé restreinte :
 - Mode `subscription`, `payment_method_types[0]=card` (carte seule), `expires_at` = +30 min (minimum Stripe 30 min, maximum 24 h).
 - Lancement : réservation atomique avant l'appel (abonnements lancement actifs + réservations ouvertes ≤ 50). Libérée seulement par `checkout.session.expired` / `async_payment_failed`, ou si Stripe n'a pas pu créer la session.
 - Essai : `payment_method_collection=if_required`, `subscription_data[trial_period_days]=14`, `subscription_data[trial_settings][end_behavior][missing_payment_method]=cancel`.
+- Essai de lancement (Julien 24/11 15h54) : autorisé même quand les 50 places sont prises ; il ne réserve aucune place. Dès l'inscription, la réponse porte `launch_price_notice_localized` (fr/en) : le tarif de lancement n'est pas garanti pendant l'essai. À la souscription payante : 19 € HT/mois si une place est libre, sinon 29 € HT/mois avec accord explicite ; sans accord, aucun prélèvement.
 - Tout checkout qui n'a pas été créé par le serveur (Payment Link historique, référence inconnue) : aucune clé ; argent encaissé → action humaine `refund_and_cancel` ; essai → `cancel_trial_subscription`.
 
 ## 5. Réglages du Dashboard (à faire par un humain)

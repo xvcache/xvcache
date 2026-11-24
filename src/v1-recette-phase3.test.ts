@@ -30,6 +30,8 @@ import { PREVENTIVE_RETRY, preventiveRetryDelayMs, CONSENT_REQUIRED_TEXTS, CHECK
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIXDIR = path.join(ROOT, "test", "fixtures", "stripe-sandbox-2026-11-24");
 const P3 = JSON.parse(readFileSync(path.join(FIXDIR, "events-phase3.json"), "utf8")).events as Record<string, any>;
+// Oracle phase 3 (point 8): the local provenance tag is not part of what Stripe sends.
+for (const e of Object.values(P3)) delete e._provenance;
 const SECRET = "whsec_local_fake_not_a_secret";
 const PRICE_ESS = "price_1UfGnFCz8d2UHOH9Z8NL4LxY";
 const PRICE_LAUNCH = "price_1UfGnHCz8d2UHOH9ZH4Lo7Kz";
@@ -439,15 +441,18 @@ test("4 (P2T réel) : un essai sans carte (end_behavior cancel) qui finit sans p
 });
 
 // ------------------------------------------------------------------------------------------------ 5. question de Mochi (inchangé)
-test("5 (comportement INCHANGÉ, documenté) : request_upgrade(launch, trial=true) quand c'est complet → LAUNCH_SEATS_FULL, aucune session ; l'essai Essentiel reste possible", async () => {
+test("5 — RÉVISÉ par Julien 24/11 15h54 : request_upgrade(launch, trial=true) quand c'est complet → essai accepté (aucune place réservée) avec l'avertissement « tarif de lancement non garanti » ; l'essai Essentiel reste possible", async () => {
   const x = await setup("p3-q5", { launchSeatsMax: 1 });
   try {
     await paidLaunch(x, "sub_p3_q5");
     const before = x.m.sessions.length;
     const r = await upgrade(x.srv.url, "launch", { trial: true });
-    assert.equal(r.code, "LAUNCH_SEATS_FULL");
-    assert.equal(r.checkout_url, null);
-    assert.equal(x.m.sessions.length, before);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.notEqual(r.code, "LAUNCH_SEATS_FULL");
+    assert.equal(r.launch_seats_full_now, true);
+    assert.match(String(r.launch_price_notice_localized), /n'est pas garanti/);
+    assert.equal(x.m.sessions.length, before + 1);
+    assert.equal((await x.store.launchSeats()).held, 1, "the trial holds no seat");
     const e = await upgrade(x.srv.url, "essentiel", { trial: true });
     assert.equal(e.ok, true);
     assert.equal(x.m.sessions[x.m.sessions.length - 1].p.trial, true);

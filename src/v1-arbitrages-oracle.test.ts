@@ -31,6 +31,8 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = JSON.parse(readFileSync(path.join(ROOT, "test", "fixtures", "stripe-sandbox-2026-11-24", "events.json"), "utf8")).events as Record<string, any>;
+// Oracle phase 3 (point 8): the local provenance tag is not part of what Stripe sends.
+for (const e of Object.values(FIX)) delete e._provenance;
 const SECRET = "whsec_local_fake_not_a_secret";
 // Sandbox price ids given by Julien (14h02) — CONFIGURATION (price table), never hard-coded in src/.
 const PRICE_ESS = "price_1UfGnFCz8d2UHOH9Z8NL4LxY";

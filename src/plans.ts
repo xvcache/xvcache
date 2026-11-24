@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice } from "./v1-rules.js";
 
 /** Default planned paid plan (Essentiel). Sales are not open. */
 export const PAID_PLAN_ID = "essentiel";
@@ -311,10 +311,15 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   const seatsFull = (max: number) => toolError("LAUNCH_SEATS_FULL", `The ${max} launch-price seats are all taken.`, false,
     `Tell the human in one sentence that the launch price is no longer available and that nothing was charged. Call present_to_client again before any request_upgrade with plan_id="${PAID_PLAN_ID}" (new consent needed for the new price).`,
     { checkout_url: null, consent, launch_seats: { max, available: 0 }, next_tool: "present_to_client", launch_availability: launchAvailabilityText(pres.lang) });
+  // Julien 24/11 15h54: a launch TRIAL is allowed even when the seats are taken (it reserves none); the price is decided at
+  // the paid subscription (request_trial_conversion: €19 if a seat is free, else €29 with explicit consent, else no charge).
+  let launchSeatsFullNow: boolean | undefined;
   if (plan.id === LAUNCH_PLAN_ID && deps.launchSeats) {
     const seats = await deps.launchSeats();
-    if (seats.available <= 0) return seatsFull(seats.max);
+    if (input.trial === true) launchSeatsFullNow = seats.available <= 0;
+    else if (seats.available <= 0) return seatsFull(seats.max);
   }
+  const launchTrial = input.trial === true && plan.id === LAUNCH_PLAN_ID;
   const made = deps.pairingCode ? await deps.pairingCode() : undefined;
   if (made && typeof made === "object" && "rate_limited" in made) {
     return toolError("RATE_LIMITED", "Too many trials were started in the last hour.", true,
@@ -339,7 +344,12 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       what_happens_next_localized: null,
       next_tool: "get_subscription",
       ...(input.trial ? { trial: true } : {}),
-      next_action: (input.trial
+      ...(launchTrial ? { launch_price_guaranteed: false, launch_price_notice_localized: launchTrialNotice(pres.lang), ...(launchSeatsFullNow !== undefined ? { launch_seats_full_now: launchSeatsFullNow } : {}) } : {}),
+      next_action: (launchTrial
+        ? "First tell the human launch_price_notice_localized, word for word (the €19 launch price is NOT guaranteed during the trial: no seat is reserved; at subscription €19 if a seat is free, otherwise €29 only with explicit consent, without consent no charge)"
+          + (launchSeatsFullNow ? "; also say that all launch seats are taken right now. " : ". ")
+        : "")
+        + (input.trial
         ? "Give checkout_url to the human: a 14-day trial WITHOUT any card; it ends by itself with no charge. "
         : "Give checkout_url to the human (payment page valid about 30 minutes). ")
         + "After it, call get_subscription(pairing_code) until status is active or trialing. The access key is NEVER given in this conversation: it is sent to the payer's email as a one-time, time-limited link. Do not ask the human for anything.",

@@ -219,3 +219,23 @@ export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerR
   }
   res.writeHead(405, { Allow: "GET, POST" }).end();
 }
+
+/**
+ * Oracle phase 3 (point 6): start-up diagnostic of the key email. Without it no customer receives a key (the key is ONLY
+ * delivered by the one-time email link): say so loudly, with the backlog and the recovery procedure. Counts only.
+ */
+export async function keyEmailStartupDiagnostic(store: SubscriptionStore, o: { configured: boolean; requested: boolean; missing: readonly string[] }): Promise<{ ok: boolean; lines: string[] }> {
+  const b = await store.keyDeliveryBacklog();
+  if (o.configured) {
+    return { ok: true, lines: [`key email: on — ${b.queued} queued link(s) will be sent now, ${b.expired_unsent} expired unsent link(s), ${b.keys_without_link} key(s) without a link (xvcache-remote --billing-actions).`] };
+  }
+  return {
+    ok: false,
+    lines: [
+      `KEY EMAIL NOT CONFIGURED: ${o.requested ? `XVCACHE_KEY_EMAIL=on but missing or invalid: ${o.missing.join(", ") || "?"}` : "XVCACHE_KEY_EMAIL is not on"}. No customer can receive an API key (keys are only delivered by the one-time email link); sales must stay closed.`,
+      `backlog: ${b.queued} link(s) queued (not sent), ${b.expired_unsent} link(s) expired before being sent, ${b.keys_without_link} key(s) without any link.`,
+      "recovery: 1) set XVCACHE_KEY_EMAIL=on, XVCACHE_PUBLIC_URL (https), XVCACHE_EMAIL_FROM, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_EMAIL_API_TOKEN; 2) restart: queued unexpired links are sent at start; "
+        + "3) for each expired link or key without a link: xvcache-remote --reissue-key <k_…> (new key, old one revoked, link queued), then check --billing-actions. See docs/STRIPE-V1-PRODUCTION.md (key email recovery).",
+    ],
+  };
+}
