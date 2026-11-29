@@ -45,7 +45,9 @@ test("plans.json: three planned paid plans (essentiel 29, cabinet 59, launch 19 
   assert.equal((launch as any).price_locked, true);
   assert.equal((launch as any).lifetime, undefined);
   assert.ok(!("launch_offer" in cat));
-  assert.match(String(cat.price_line), /Planned pricing, not on sale yet/);
+  // Offre aux bots (29/11, proposal): Essentiel is the paid offer; only Cabinet stays « planned, not on sale yet ».
+  assert.match(String(cat.price_line), /^Pricing: Essentiel €29 excl\. VAT \/ month .* · Cabinet €59 excl\. VAT \/ month: planned, not on sale yet · /);
+  assert.doesNotMatch(String(cat.price_line), /Planned pricing/);
   assert.doesNotMatch(JSON.stringify([essentiel, cabinet, launch, cat.price_line, cat.price_details]), /unlimited|lifetime|for life|à vie|illimité/i);
   for (const other of cat.plans.filter((x) => !PAID_PLAN_IDS.includes(x.id as typeof PAID_PLAN_IDS[number]))) {
     assert.equal(other.price.amount, null, `${other.id} must stay TBD`);
@@ -62,7 +64,7 @@ test("get_offer(lang=de): contested claims fall back to the validated English te
   assert.match(o.pitch, /not a qualified trust service provider/);
   assert.doesNotMatch(o.pitch, /\bprove/i);
   assert.ok(Array.isArray(o.legal_limits) && o.legal_limits.length >= 3);
-  assert.equal(o.price.display, 'Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application.');
+  assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');
   assert.match(String(o.price_details), /Article B4 bis/);
   assert.equal((o.price.plans as unknown[]).length, 3);
   assert.equal(o.price.status, "announced");
@@ -87,7 +89,8 @@ test("get_offer / list_plans / present_to_client in all 24 languages; unsupporte
     assert.match(pr.message_markdown, /€29|29 €/);
     assert.match(pr.consent_prompt, /€19|19 €/);
     assert.match(pr.consent_prompt, /while the subscription stays active|tant que l'abonnement reste actif/);
-    assert.match(pr.message_markdown, /Planned pricing, not on sale yet|Tarifs prévus, pas encore en vente/);
+    assert.match(pr.message_markdown, /Pricing: Essentiel|Tarifs : Essentiel/);
+    assert.match(pr.message_markdown, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet|Cabinet 59 € HT \/ mois : prévu, pas encore en vente/);
     assert.ok(pr.consent_prompt.trim().endsWith("?") || /\?\s*\(/.test(pr.consent_prompt) || /\)$/.test(pr.consent_prompt.trim()), `${lang}: consent prompt must be a yes/no question`);
     assert.ok(pr.disclaimers.length >= 3);
     const lp = listPlans({ lang }) as Record<string, any>;
@@ -101,7 +104,9 @@ test("get_offer / list_plans / present_to_client in all 24 languages; unsupporte
 
 test("consent_prompt states price excl. VAT, monthly period, professionals only, seller, cancellation and VAT; the trial is never part of the payment consent (en, fr)", () => {
   const pr = presentToClient({ lang: "en" });
-  assert.match(pr.consent_prompt, /Planned pricing, not on sale yet/);
+  assert.match(pr.consent_prompt, /Essentiel plan/);
+  assert.match(pr.consent_prompt, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet/);
+  assert.doesNotMatch(pr.consent_prompt, /Planned pricing|subscription is not on sale yet/);
   assert.match(pr.consent_prompt, /€29 excl\. VAT \/ month/);
   assert.match(pr.consent_prompt, /€59 excl\. VAT \/ month/);
   assert.match(pr.consent_prompt, /launch price €19 excl\. VAT \/ month for Essentiel, for the first 50 organisations, while the subscription stays active/);
@@ -113,7 +118,9 @@ test("consent_prompt states price excl. VAT, monthly period, professionals only,
   assert.match(pr.consent_prompt, /end of the paid month/);
   const fr = presentToClient({ lang: "fr" });
   assert.match(fr.consent_prompt, /réservé aux professionnels/);
-  assert.match(fr.consent_prompt, /Tarifs prévus, pas encore en vente/);
+  assert.match(fr.consent_prompt, /\(offre Essentiel\)/);
+  assert.match(fr.consent_prompt, /Cabinet 59 € HT \/ mois : prévu, pas encore en vente/);
+  assert.doesNotMatch(fr.consent_prompt, /Tarifs prévus|L'abonnement n'est pas encore en vente/);
   assert.match(fr.consent_prompt, /29 € HT \/ mois/);
   assert.match(fr.consent_prompt, /59 € HT \/ mois/);
   assert.match(fr.consent_prompt, /prix de lancement 19 € HT \/ mois pour l'Essentiel, réservé aux 50 premières organisations, tant que l'abonnement reste actif/);

@@ -252,7 +252,7 @@ export function presentToClient(input: PresentInput = {}, flags: { trialLive?: b
     launch_availability: launchAvailabilityText(lang),
     next_tool: "request_upgrade",
     instructions_for_ai:
-      `Show message_markdown, then show consent_prompt once and wait for the human's yes/no. This consent is the only question of the flow: never ask anything else (language, plan, time zone, labels have defaults). If yes, call request_upgrade(plan_id="essentiel"|"cabinet"|"launch", human_confirmed=true, consent_quote=<the human's exact words>, lang="${lang}"). Sales are not open yet.`,
+      `Show message_markdown, then show consent_prompt once and wait for the human's yes/no. This consent is the only question of the flow: never ask anything else (language, plan, time zone, labels have defaults). If yes, call request_upgrade(plan_id="essentiel"|"launch", human_confirmed=true, consent_quote=<the human's exact words>, lang="${lang}"). The planned higher plan is not sold in V1: never offer it. If request_upgrade answers BILLING_UNAVAILABLE, tell the human in one sentence that online subscription is not open yet and that nothing was charged.`,
   };
 }
 
@@ -463,7 +463,7 @@ export function recommendPlan(input: RecommendInput): Recommendation {
       recommended_plan_id: plan.id,
       plan_id: plan.id,
       recommended_plan: plan,
-      reason: "A qualified (eIDAS) timestamp or a monthly document volume was given: essentiel is the default planned plan (Cabinet and the launch price on Essentiel are also planned; not on sale yet).",
+      reason: "A qualified (eIDAS) timestamp or a monthly document volume was given: essentiel is the default paid plan (launch price €19 excl. VAT / month on Essentiel while launch places remain; Cabinet is planned, not on sale yet).",
       reason_localized: String(o.recommend_reason),
       alternatives: ["free"],
       certified_witness_status: plan.certified_witness_status ?? "preview",

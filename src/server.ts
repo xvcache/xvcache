@@ -20,7 +20,8 @@ import { getOffer, listPlans, presentToClient, recommendPlan, requestUpgradeFlow
 import { resolveTsaProvider } from "./tsa.js";
 import { Certifier, certifyConfigFromEnv } from "./certify.js";
 import { handleDocument, reissueCertificate } from "./certificate.js";
-import { EU_LANGS } from "./i18n.js";
+import { EU_LANGS, resolveLang } from "./i18n.js";
+import { SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, offerNotice, type OfferNoticeContext } from "./v1-rules.js";
 import { readFileSync } from "node:fs";
 import { loadLocalEnv } from "./env.js";
 
@@ -345,7 +346,19 @@ async function writeAtomic(target: string, content: string, mode: "create" | "ov
   }
 }
 
-const server = new McpServer({ name: "xvcache-mcp", version: "0.3.1" });
+// Offre aux bots (29/11, PROPOSAL to be reviewed by Julien): free local version vs paid hosted Essentiel, read at initialize.
+const server = new McpServer({ name: "xvcache-mcp", version: "0.3.1", description: SERVER_DESCRIPTIONS.local }, { instructions: SERVER_INSTRUCTIONS.local });
+
+/**
+ * Offer line on the free local responses. The local server has no launch-seat counter: no number is ever shown
+ * (« dans la limite des 50 places de lancement »). A proof that IS qualified (own account with a qualified provider) gets no line.
+ */
+function localNotice(lang: string | undefined, context: OfferNoticeContext): Record<string, unknown> {
+  return offerNotice({ server: "local", context, lang: resolveLang(lang).lang, seats: null });
+}
+function withLocalNotice<T extends Record<string, unknown>>(body: T, lang: string | undefined, qualified: unknown, context: OfferNoticeContext = "unqualified_proof"): T & { offer_notice?: Record<string, unknown> } {
+  return qualified === true ? body : { ...body, offer_notice: localNotice(lang, context) };
+}
 
 server.registerTool(
   "read_note",
@@ -510,32 +523,32 @@ const LANG_DESC = `Language of the conversation, one of ${EU_LANGS.join(", ")} (
 server.registerTool(
   "get_offer",
   {
-    description: "Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns a short pitch: the local version uses FreeTSA by default (not qualified, no legal presumption); the planned XVcache Coffre horodaté subscription is published by RENO'LINE SARL, not on sale yet. Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application. The planned subscription will use qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list (presumption of date and integrity, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. The Coffre horodaté subscription is not on sale yet. Local version: FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. Also returns what is included, the legal limits and the next tool: present_to_client. Free, no key. Not written into the journal.",
+    description: "Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns a short pitch: this local version is free and uses FreeTSA by default (not qualified, no legal presumption); the qualified version is the hosted XVcache Coffre horodaté subscription, published by RENO'LINE SARL. Paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application. The Essentiel subscription uses qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list (presumption of date and integrity, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. Also returns what is included, the legal limits and the next tool: present_to_client. Free, no key. Not written into the journal.",
     inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
   },
-  async ({ lang }) => ok(JSON.stringify(getOffer({ lang }), null, 2))
+  async ({ lang }) => ok(JSON.stringify(withLocalNotice(getOffer({ lang }), lang, false, "offer"), null, 2))
 );
 
 server.registerTool(
   "list_plans",
   {
-    description: "Machine-readable XVcache catalog (plans.json): the free local journal, the three planned Coffre horodaté plans essentiel, cabinet and launch (not on sale yet; Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application) and placeholder plans whose prices stay TBD. Tax: excl. VAT; reverse charge for EU B2B with a valid VAT number. Free, no key. Not written into the journal.",
+    description: "Machine-readable XVcache catalog (plans.json): the free local journal, the hosted Coffre horodaté plans (paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application) and placeholder plans whose prices stay TBD. Tax: excl. VAT; reverse charge for EU B2B with a valid VAT number. Free, no key. Not written into the journal.",
     inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
   },
-  async ({ lang }) => ok(JSON.stringify(listPlans({ lang }), null, 2))
+  async ({ lang }) => ok(JSON.stringify(withLocalNotice(listPlans({ lang }), lang, false, "offer"), null, 2))
 );
 
 server.registerTool(
   "recommend_plan",
   {
-    description: "Pick a plan from the need. needs_qualified_timestamp=true or docs_per_month>0 → essentiel (default planned plan; Cabinet and the launch price on Essentiel are also planned, not on sale yet), with a localized reason. Public arguments: needs_qualified_timestamp, docs_per_month, lang. Free. Not written into the journal.",
+    description: "Pick a plan from the need. needs_qualified_timestamp=true or docs_per_month>0 → essentiel (default paid plan, hosted; launch price €19 excl. VAT / month while launch places remain; Cabinet is planned, not on sale yet), with a localized reason. Public arguments: needs_qualified_timestamp, docs_per_month, lang. Free. Not written into the journal.",
     inputSchema: {
       needs_qualified_timestamp: z.boolean().optional().describe("true if a qualified eIDAS timestamp is needed"),
       docs_per_month: z.number().int().nonnegative().optional().describe("Expected documents per month"),
       lang: z.string().optional().describe(LANG_DESC),
     },
   },
-  async (input) => ok(JSON.stringify(recommendPlan(input), null, 2))
+  async (input) => ok(JSON.stringify(withLocalNotice({ ...recommendPlan(input) }, input.lang, false, "offer"), null, 2))
 );
 
 server.registerTool(
@@ -548,7 +561,7 @@ server.registerTool(
       context: z.string().optional().describe("Optional: litige / antériorité / dossier client (any language)"),
     },
   },
-  async (input) => ok(JSON.stringify(presentToClient(input), null, 2))
+  async (input) => ok(JSON.stringify(withLocalNotice({ ...presentToClient(input) }, input.lang, false, "offer"), null, 2))
 );
 
 server.registerTool(
@@ -556,7 +569,7 @@ server.registerTool(
   {
     description: `Subscribe to ${PAID_PLAN_ID} after the human said yes to consent_prompt. Requires human_confirmed=true AND consent_quote (the human's exact words); otherwise returns CONSENT_REQUIRED with the consent_prompt to show. Never charges. Until sales are open it returns BILLING_UNAVAILABLE (no payment link, nothing charged). Errors: CONSENT_REQUIRED, PLAN_UNKNOWN, BILLING_UNAVAILABLE. Not written into the journal.`,
     inputSchema: {
-      plan_id: z.string().optional().describe(`Default ${PAID_PLAN_ID} (the planned plan, not on sale yet)`),
+      plan_id: z.string().optional().describe(`Default ${PAID_PLAN_ID} (the paid plan, sold on the hosted service only)`),
       lang: z.string().optional().describe(LANG_DESC),
       human_confirmed: z.boolean().optional().describe("true only if the human explicitly answered yes to consent_prompt"),
       consent_quote: z.string().optional().describe("The human's exact words, e.g. \"Oui\""),
@@ -586,9 +599,10 @@ server.registerTool(
     inputSchema: {
       path: z.string().min(1).describe("Vault-relative note to certify, e.g. Tests/Memo.md"),
       defer: z.boolean().optional().describe("true = queue only, stamp later with certify_batch (default false = stamp now)"),
+      lang: z.string().optional().describe(`Language of offer_notice only (fr / en; other languages → en). One of ${EU_LANGS.join(", ")}.`),
     },
   },
-  async ({ path: rel, defer }) => {
+  async ({ path: rel, defer, lang }) => {
     if (tsaConfigError) return fail(JSON.stringify({ ok: false, error: tsaConfigError, witness: witnessSummary() }, null, 2));
     const q = await certifier.enqueue(rel);
     if ("error" in q) return fail(q.error);
@@ -599,7 +613,7 @@ server.registerTool(
     const b = await certifier.runBatch();
     if ("error" in b) return fail(JSON.stringify({ ok: false, error: b.error, witness: witnessSummary() }, null, 2));
     const mine = b.proofs.find((p) => p.path === q.path);
-    return ok(JSON.stringify({
+    return ok(JSON.stringify(withLocalNotice({
       ok: true,
       status: "certified",
       batch_id: b.batch_id,
@@ -607,7 +621,7 @@ server.registerTool(
       proof_file: mine ? certifier.proofFile(mine.path, b.batch_id) : null,
       ots_error: b.ots_error ?? null,
       proof: mine,
-    }, null, 2));
+    }, lang, mine?.tsa?.qualified), null, 2));
   }
 );
 
@@ -615,14 +629,16 @@ server.registerTool(
   "certify_batch",
   {
     description: "Stamp every note queued with certify_note(defer=true) now, with ONE timestamp over their Merkle root (plus the journal head). Writes one individual proof per note under .xvcache/proofs/ and returns a summary (batch id, root, genTime, provider, qualified, proof files). Free; FreeTSA by default, not qualified. Not written into the journal.",
-    inputSchema: {},
+    inputSchema: {
+      lang: z.string().optional().describe(`Language of offer_notice only (fr / en; other languages → en). One of ${EU_LANGS.join(", ")}.`),
+    },
   },
-  async () => {
+  async ({ lang }) => {
     if (tsaConfigError) return fail(JSON.stringify({ ok: false, error: tsaConfigError, witness: witnessSummary() }, null, 2));
     const b = await certifier.runBatch();
     if ("error" in b) return fail(JSON.stringify({ ok: false, error: b.error, witness: witnessSummary() }, null, 2));
     const first = b.proofs[0];
-    return ok(JSON.stringify({
+    return ok(JSON.stringify(withLocalNotice({
       ok: true,
       batch_id: b.batch_id,
       root: b.root,
@@ -633,7 +649,7 @@ server.registerTool(
       ots_status: first?.ots?.status ?? (b.ots_error ? "error" : "disabled"),
       ots_error: b.ots_error ?? null,
       proofs: b.proofs.map((p) => ({ path: p.path, note_sha256: p.note_sha256, proof_file: certifier.proofFile(p.path, b.batch_id) })),
-    }, null, 2));
+    }, lang, first?.tsa?.qualified ?? false), null, 2));
   }
 );
 
@@ -645,11 +661,12 @@ server.registerTool(
       path: z.string().min(1).optional().describe("Vault-relative note, e.g. Tests/Memo.md"),
       proof: z.string().optional().describe("Proof JSON as returned by certify_note (optional if path is given)"),
       online: z.boolean().optional().describe("false = no network (skip OTS upgrade and Bitcoin check). Default true."),
+      lang: z.string().optional().describe(`Language of offer_notice only (fr / en; other languages → en). One of ${EU_LANGS.join(", ")}.`),
     },
   },
-  async ({ path: rel, proof, online }) => {
+  async ({ path: rel, proof, online, lang }) => {
     const rep = await certifier.verify({ path: rel, proof, online });
-    const text = rep.message + "\n" + JSON.stringify(rep, null, 2);
+    const text = rep.message + "\n" + JSON.stringify(withLocalNotice({ ...rep }, lang, rep.qualified), null, 2);
     return rep.glyph === "V" ? ok(text) : fail(text);
   }
 );
@@ -671,7 +688,7 @@ server.registerTool(
     if (stamp !== false && tsaConfigError) return fail(JSON.stringify({ ok: false, error: tsaConfigError, witness: witnessSummary() }, null, 2));
     const result = await handleDocument(certifier, { path: rel, stamp: stamp !== false, online: online === true, lang: lang ?? "en", tz });
     if (!result.ok) return fail(JSON.stringify({ ok: false, error: result.error, witness: witnessSummary() }, null, 2));
-    return withPdf(JSON.stringify({
+    return withPdf(JSON.stringify(withLocalNotice({
       ok: true,
       glyph: result.glyph,
       verdict: result.verdict?.kind,
@@ -691,7 +708,7 @@ server.registerTool(
       gen_time_paris: result.gen_time_paris,
       batch_id: result.batch_id,
       witness: witnessSummary(),
-    }, null, 2), result.pdf ?? null);
+    }, result.lang ?? lang, result.qualified), null, 2), result.pdf ?? null);
   }
 );
 

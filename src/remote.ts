@@ -11,7 +11,7 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
@@ -66,6 +66,8 @@ export type RemoteOptions = {
    * delays per action, see PREVENTIVE_RETRY). Default 15 s; 0 = no timer (tests call retryPreventiveActions).
    */
   preventiveRetryIntervalMs?: number;
+  /** Offre aux bots (29/11): stable public subscription page (default SUBSCRIPTION_PAGE_URL = null → steps only). Never a Stripe link. */
+  subscriptionUrl?: string | null;
 };
 
 function checkoutReturnPage(which: "cancel" | CheckoutDoneState): string {
@@ -155,18 +157,23 @@ function paymentRequired(): ToolError {
  * End of a trial key. TEXT TO BE VALIDATED BY SOPHIE (draft of 23/11/2026). Never switches to a paid plan by itself.
  * Proofs already issued stay verifiable for free (verify_document / verify_proof need no key).
  */
-export function trialEndedText(days: number): { fr: string; en: string } {
+/**
+ * Offre aux bots (29/11, PROPOSAL to be reviewed by Julien): the last sentence no longer sends to contact@xvcache.com but to
+ * the subscription (link or present_to_client), with the live launch seats when known.
+ */
+export function trialEndedText(days: number, seats: { max: number; available: number } | null = null, url: string | null = SUBSCRIPTION_PAGE_URL): { fr: string; en: string } {
+  const next = trialContinueTexts(seats, url);
   return {
-    fr: `L'essai gratuit de ${days} jours est terminé. Cette clé ne permet plus d'horodater. Les preuves déjà émises restent vérifiables gratuitement (verify_document), et leurs rapports PDF restent téléchargeables pendant 90 jours. Pour continuer, écrivez à contact@xvcache.com.`,
-    en: `The ${days}-day free trial has ended. This key can no longer timestamp. Proofs already issued remain verifiable for free (verify_document), and their PDF reports remain downloadable for 90 days. To continue, write to contact@xvcache.com.`,
+    fr: `L'essai gratuit de ${days} jours est terminé. Cette clé ne permet plus d'horodater. Les preuves déjà émises restent vérifiables gratuitement (verify_document), et leurs rapports PDF restent téléchargeables pendant 90 jours. ${next.fr}`,
+    en: `The ${days}-day free trial has ended. This key can no longer timestamp. Proofs already issued remain verifiable for free (verify_document), and their PDF reports remain downloadable for 90 days. ${next.en}`,
   };
 }
-function trialExpired(rec: SubscriptionRecord, lang?: string): ToolError {
-  const t = trialEndedText(rec.trial_days ?? 14);
+function trialExpired(rec: SubscriptionRecord, lang?: string, seats: { max: number; available: number } | null = null, url: string | null = SUBSCRIPTION_PAGE_URL): ToolError {
+  const t = trialEndedText(rec.trial_days ?? 14, seats, url);
   const fr = resolveLang(lang ?? rec.default_lang).lang === "fr";
   return { ...toolError("TRIAL_EXPIRED", fr ? t.fr : t.en, false,
-    "Tell the human this sentence once. Do not retry and do not start a payment on your own. Free alternative: verify_document still works without a key.",
-    { expires_at: rec.expires_at ?? rec.trial_end_at, message_fr: t.fr, message_en: t.en, text_status: "draft, to be validated by Sophie" }), message_lang: fr ? "fr" : "en" };
+    "Tell the human this sentence once. Do not retry and do not start a payment on your own: only if the human then wants to subscribe, call present_to_client. Free alternative: verify_document still works without a key.",
+    { next_tool: "present_to_client", expires_at: rec.expires_at ?? rec.trial_end_at, message_fr: t.fr, message_en: t.en, text_status: "draft, to be validated by Sophie" }), message_lang: fr ? "fr" : "en" };
 }
 
 function hashInvalid(what: string): ToolError {
@@ -200,6 +207,27 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     return (opts.now ?? (() => opts.store.currentTime()))();
   }
 
+  // Offre aux bots (29/11, texts = PROPOSALS): live launch seats (no personal data), stable page if Julien chose one.
+  const subscriptionUrl = opts.subscriptionUrl === undefined ? SUBSCRIPTION_PAGE_URL : opts.subscriptionUrl;
+  async function seatsNow(): Promise<{ max: number; available: number } | null> {
+    try { const v = await opts.store.launchSeats(); return { max: v.max, available: v.available }; } catch { return null; }
+  }
+  async function notice(lang: string | undefined, context: OfferNoticeContext): Promise<Record<string, unknown>> {
+    return offerNotice({ server: "hosted", context, lang, seats: await seatsNow(), url: subscriptionUrl });
+  }
+  /** Free limit / end of access: add the subscription link (or the steps), the live seats and the next tool. */
+  async function withUpgrade(e: ToolError, lang: string | undefined): Promise<ToolError> {
+    if (e.code !== "PAYMENT_REQUIRED" && e.code !== "TRIAL_EXPIRED" && e.code !== "ACCESS_ENDED") return e;
+    const l = lang ?? (typeof e.message_lang === "string" ? e.message_lang : undefined);
+    const f = upgradeFields("hosted", l, await seatsNow(), subscriptionUrl);
+    if (e.code === "TRIAL_EXPIRED") {
+      // The localized message already carries the subscription sentence (trialEndedText).
+      const { upgrade_localized: _a, upgrade_lang: _b, upgrade_en: _c, ...rest } = f;
+      return { ...e, ...rest, next_tool: "present_to_client" };
+    }
+    return { ...e, ...f, next_action: `${e.next_action} ${UPGRADE_NEXT_ACTION}` };
+  }
+
   /**
    * mode "write" = timestamping (certify_document, certify_hash): refused for an expired trial key.
    * mode "read" = get_report_pdf / get_usage: a trial key that has ended (expired or revoked) keeps read access
@@ -208,7 +236,8 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   async function auth(apiKey: string | null, mode: "write" | "read" = "write", lang?: string): Promise<SubscriptionRecord | ToolError> {
     const r = await authInner(apiKey, mode, lang);
     if (!("code" in r)) return r;
-    return localizeClientError(r, lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined));
+    const l = lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined);
+    return withUpgrade(localizeClientError(r, l), l);
   }
   async function authInner(apiKey: string | null, mode: "write" | "read", lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
@@ -217,14 +246,14 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     if (rec.expires_at) {
       const ended = rec.status === "canceled" || opts.store.isTrialExpired(rec);
       if (ended && mode === "read" && opts.store.trialReadAllowed(rec)) return rec;
-      if (ended) return trialExpired(rec, lang);
+      if (ended) return trialExpired(rec, lang, await seatsNow(), subscriptionUrl);
     }
     // Post-recette f20104a: a Stripe trial never paid that has ended (Stripe's deleted, or trial_end passed locally): no new
     // proof (TRIAL_EXPIRED); reading (usage, PDFs of existing proofs) for TRIAL_PDF_ACCESS_DAYS after its end.
     if (rec.stripe_trial && !rec.paid_at && rec.status === "canceled") {
       if (mode === "read" && existingProofAccess(rec, clock()) !== "expired") return rec;
       if (mode === "read") return accessEnded(rec);
-      return trialExpired(rec, lang);
+      return trialExpired(rec, lang, await seatsNow(), subscriptionUrl);
     }
     if (rec.status !== "active" && rec.status !== "trialing") {
       return toolError("PAYMENT_REQUIRED", `The subscription is ${rec.status}.`, false, "Tell the human in one sentence that the subscription must be renewed; call present_to_client.", { next_tool: "present_to_client" });
@@ -247,7 +276,8 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   async function authExistingProofPdf(apiKey: string | null, lang?: string): Promise<SubscriptionRecord | ToolError> {
     const r = await authExistingProofPdfInner(apiKey, lang);
     if (!("code" in r)) return r;
-    return localizeClientError(r, lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined));
+    const l = lang ?? (apiKey ? await opts.store.clientLang({ api_key: apiKey }) : undefined);
+    return withUpgrade(localizeClientError(r, l), l);
   }
   async function authExistingProofPdfInner(apiKey: string | null, lang?: string): Promise<SubscriptionRecord | ToolError> {
     if (!apiKey) return paymentRequired();
@@ -327,7 +357,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       proofs: proofs.map(publicProof),
       usage: publicUsage(usage),
       next_action: proofs.some((p) => !p.merkle)
-        ? `Queued for the daily shared timestamp (one Merkle root for all subscribers, stamped once a day; the timestamp time will be the issue time of that daily token, not the submission time; due ${proofs.find((p) => !p.merkle)?.anchor_due_at ?? "today"}). The PDF given now is only a receipt marked NOT QUALIFIED. After that time, call get_report_pdf(proof_id) (or get_verification_report; get_certificate_pdf remains a deprecated alias) for the report with the timestamp token (As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. The Coffre horodaté subscription is not on sale yet. Local version: FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42).). A pending proof is not counted. Do not ask the human anything.`
+        ? `Queued for the daily shared timestamp (one Merkle root for all subscribers, stamped once a day; the timestamp time will be the issue time of that daily token, not the submission time; due ${proofs.find((p) => !p.merkle)?.anchor_due_at ?? "today"}). The PDF given now is only a receipt marked NOT QUALIFIED. After that time, call get_report_pdf(proof_id) (or get_verification_report; get_certificate_pdf remains a deprecated alias) for the report with the timestamp token (As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42).). A pending proof is not counted. Do not ask the human anything.`
         : pending
         ? "The qualified timestamp is pending (provider unavailable). Give the PDF marked NOT QUALIFIED only as a receipt; XVcache retries automatically — call get_report_pdf or get_verification_report later for the qualified version. A pending proof is not counted. Do not ask the human anything."
         : "Give the PDF to the lawyer (pdf_url valid 24 h, or the embedded file). Keep proof_id with the file: verify_document(sha256, proof_id) checks it for free at any time.",
@@ -366,17 +396,18 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   }
 
   function build(apiKey: string | null): McpServer {
-    const s = new McpServer({ name: "xvcache-remote", version: VERSION });
+    // Offre aux bots (29/11, PROPOSAL): what the AI client reads at initialize — free vs paid, bilingual (language unknown yet).
+    const s = new McpServer({ name: "xvcache-remote", version: VERSION, description: SERVER_DESCRIPTIONS.hosted }, { instructions: SERVER_INSTRUCTIONS.hosted });
 
     s.registerTool("get_offer", {
-      description: "Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns the offer: the planned XVcache Coffre horodaté subscription, published by RENO'LINE SARL, not on sale yet. Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application. The planned subscription will use qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list (legal presumption of date and integrity, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. The Coffre horodaté subscription is not on sale yet. Local version: FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. States the legal limits and the pending case. Next tool: present_to_client. Free, no key.",
+      description: "Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns the offer of the XVcache Coffre horodaté subscription, published by RENO'LINE SARL. Free on this hosted service, no key: get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document). Paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active (launch places left: offer_notice.launch_seats_available) · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application. The Essentiel subscription uses qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list (legal presumption of date and integrity, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. States the legal limits and the pending case. Next tool: present_to_client. Free, no key.",
       inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
-    }, async ({ lang }) => json(getOffer({ lang })));
+    }, async ({ lang }) => { const o = getOffer({ lang }); return json({ ...o, offer_notice: await notice(String(o.lang), "offer") }); });
 
     s.registerTool("list_plans", {
-      description: "Machine-readable XVcache catalog. Free, no key.",
+      description: "Machine-readable XVcache catalog: free local version (non-qualified), paid Essentiel plan (qualified eIDAS), Cabinet planned (not on sale yet). Free, no key.",
       inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
-    }, async ({ lang }) => json(listPlans({ lang })));
+    }, async ({ lang }) => { const o = listPlans({ lang }); return json({ ...o, offer_notice: await notice(String(o.lang), "offer") }); });
 
     s.registerTool("recommend_plan", {
       description: "Pick a plan from the need (needs_qualified_timestamp, docs_per_month). Free, no key.",
@@ -385,12 +416,12 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         docs_per_month: z.number().int().nonnegative().optional(),
         lang: z.string().optional().describe(LANG_DESC),
       },
-    }, async (input) => json(recommendPlan(input)));
+    }, async (input) => json({ ...recommendPlan(input), offer_notice: await notice(resolveLang(input.lang).lang, "offer") }));
 
     s.registerTool("present_to_client", {
       description: "After get_offer: message_markdown (<180 words, lawyer's language) + consent_prompt, the only question of the whole flow. Next: request_upgrade. Free, no key.",
       inputSchema: { lang: z.string().optional().describe(LANG_DESC), country: z.string().optional(), context: z.string().optional() },
-    }, async (input) => json(presentToClient(input)));
+    }, async (input) => { const p = presentToClient(input); return json({ ...p, offer_notice: await notice(p.lang, "offer") }); });
 
     s.registerTool("request_upgrade", {
       description: `Subscribe to ${PAID_PLAN_ID} after the human said yes to consent_prompt (human_confirmed=true + consent_quote). Never charges. Until sales are open, returns BILLING_UNAVAILABLE (no payment link). When sales open, returns a pairing_code to poll get_subscription. Free, no key.`,
@@ -423,7 +454,10 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       inputSchema: { pairing_code: z.string().optional() },
     }, async ({ pairing_code }) => {
       const r = await opts.store.getSubscription(pairing_code ? { pairing_code } : { api_key: apiKey ?? undefined });
-      if (!r.ok) return err(apiKey || pairing_code ? r : paymentRequired(), await opts.store.clientLang({ pairing_code, api_key: apiKey }));
+      if (!r.ok) {
+        const l = await opts.store.clientLang({ pairing_code, api_key: apiKey });
+        return err(apiKey || pairing_code ? r : await withUpgrade(localizeClientError(paymentRequired(), l), l), l);
+      }
       const pub: Record<string, unknown> = { ...r, next_action: pairing_code && r.key_delivery ? keyDeliveryNextAction(r.key_delivery, r) : statusNextAction(r) };
       delete pub.quota;
       delete pub.next_reset;
@@ -485,7 +519,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     });
 
     s.registerTool("certify_document", {
-      description: "Use when a lawyer wants dated evidence that a document existed unchanged at a date. Send the SHA-256 (64 hex) of the file, computed on the client side, plus an optional neutral label (max 120 characters, no client names or confidential facts); the server also processes the caller's IP address. Never send the document. Returns a proof_id at once. As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. The Coffre horodaté subscription is not on sale yet. Local version: FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). In the planned Coffre horodaté subscription, from version 0.3.0 of the hosted server, fingerprints will be grouped into one daily Merkle root shared by all customers, timestamped once a day (around 21:50 UTC) with the qualified timestamp (qualified eIDAS). The timestamp time is that of the daily token, not the time of submission; until then the proof is pending and the one-page PDF report (embedded + pdf_url valid 24 h) is a receipt marked NOT QUALIFIED. After anchor_due_at, get_report_pdf or get_verification_report (get_certificate_pdf remains a deprecated alias) returns the report with the token. If the qualified timestamp is not issued (service unavailable or supply incident), the request stays pending (pending_qualified), with no fallback to FreeTSA. Pending proofs are not counted. Anything that is not a 64-hex fingerprint is rejected (HASH_INVALID). Needs the API key (PAYMENT_REQUIRED otherwise). Never ask the human questions.",
+      description: "Use when a lawyer wants dated evidence that a document existed unchanged at a date. Send the SHA-256 (64 hex) of the file, computed on the client side, plus an optional neutral label (max 120 characters, no client names or confidential facts); the server also processes the caller's IP address. Never send the document. Returns a proof_id at once. As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). In the Coffre horodaté subscription (Essentiel), from version 0.3.0 of the hosted server, fingerprints will be grouped into one daily Merkle root shared by all customers, timestamped once a day (around 21:50 UTC) with the qualified timestamp (qualified eIDAS). The timestamp time is that of the daily token, not the time of submission; until then the proof is pending and the one-page PDF report (embedded + pdf_url valid 24 h) is a receipt marked NOT QUALIFIED. After anchor_due_at, get_report_pdf or get_verification_report (get_certificate_pdf remains a deprecated alias) returns the report with the token. If the qualified timestamp is not issued (service unavailable or supply incident), the request stays pending (pending_qualified), with no fallback to FreeTSA. Pending proofs are not counted. Anything that is not a 64-hex fingerprint is rejected (HASH_INVALID). Needs the API key of the paid Essentiel subscription (PAYMENT_REQUIRED otherwise, with the subscription link or steps). Never ask the human questions.",
       inputSchema: {
         sha256: z.string().describe(HASH_DESC),
         label: z.string().optional().describe(LABEL_DESC),
@@ -514,7 +548,9 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       if (!HASH_RE.test(sha256.trim())) return err(hashInvalid("sha256"), lang);
       const v = await opts.witness.verify({ sha256, proof_id });
       if (v.verdict === "not_found") return err(toolError("PROOF_NOT_FOUND", "Unknown proof_id.", false, "Check the proof_id printed on the PDF report (it starts with xvh_)."), lang);
-      return json(verificationBody(v, resolveLang(lang).lang, tz));
+      const L = resolveLang(lang).lang;
+      const vb = verificationBody(v, L, tz);
+      return json(OFFER_NOTICE_ON_VERIFY ? { ...vb, offer_notice: await notice(L, v.qualified === true ? "verification" : "unqualified_proof") } : vb);
     };
     s.registerTool("verify_document", {
       description: "Free, no key: check a document against its PDF report. Give the SHA-256 of the file as it is now and the proof_id. Verdict V (checks passed: same fingerprint, valid timestamp token), X (modified or invalid) or pending (timestamp not issued yet), with a sentence in the lawyer's language.",
@@ -543,7 +579,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     };
     const reportPdfSchema = { proof_id: z.string(), lang: z.string().optional().describe(LANG_DESC), tz: z.string().optional() };
     s.registerTool("get_report_pdf", {
-      description: "Re-issues the PDF verification report of one of your proofs in any EU language, without a new timestamp. Also gives the version with the timestamp token once a pending proof has been timestamped (from 0.3.0, daily anchor or retry; the planned subscription uses the qualified timestamp). Needs the API key of the firm that timestamped it. Prefer this tool or get_verification_report.",
+      description: "Re-issues the PDF verification report of one of your proofs in any EU language, without a new timestamp. Also gives the version with the timestamp token once a pending proof has been timestamped (from 0.3.0, daily anchor or retry; the Essentiel subscription uses the qualified timestamp). Needs the API key of the firm that timestamped it. Prefer this tool or get_verification_report.",
       inputSchema: reportPdfSchema,
     }, getReportPdfHandler);
     s.registerTool("get_certificate_pdf", {
@@ -551,7 +587,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       inputSchema: reportPdfSchema,
     }, getReportPdfHandler);
     s.registerTool("get_verification_report", {
-      description: "Re-issues the PDF verification report of one of your proofs in any EU language, without a new timestamp. Same arguments, result and access checks as get_report_pdf. Also gives the version with the timestamp token once a pending proof has been timestamped (from 0.3.0, daily anchor or retry; the planned subscription uses the qualified timestamp). Needs the API key of the firm that timestamped it.",
+      description: "Re-issues the PDF verification report of one of your proofs in any EU language, without a new timestamp. Same arguments, result and access checks as get_report_pdf. Also gives the version with the timestamp token once a pending proof has been timestamped (from 0.3.0, daily anchor or retry; the Essentiel subscription uses the qualified timestamp). Needs the API key of the firm that timestamped it.",
       inputSchema: reportPdfSchema,
     }, getReportPdfHandler);
 

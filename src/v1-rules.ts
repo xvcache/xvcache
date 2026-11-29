@@ -444,3 +444,222 @@ export function localizeClientError<T extends { message_localized?: unknown; mes
   }
   return e;
 }
+
+/*
+ * ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ * Offre aux bots (Julien 29/11/2026 15h49, « Voilà ! À enregistrer ! »; brief audit-messages-offre-bots-2026-11-29).
+ * Before the V1 goes live, AI clients learn about the paid offer in three places, WITHOUT any advertising banner:
+ *   1. the MCP initialize result (instructions + server description), hosted AND local;
+ *   2. one offer line on every free response (offer_notice), with the live launch-seat counter when the server has it;
+ *   3. the "limit" errors (PAYMENT_REQUIRED, TRIAL_EXPIRED, ACCESS_ENDED, inactive subscription): link + steps.
+ * ALL THE TEXTS BELOW ARE PROPOSALS, TO BE REVIEWED BY JULIEN (then Sophie if needed) before any publication.
+ * Rules: Cabinet stays "planned / prévu, pas encore en vente"; the qualified provider is never named; no launch-seat number
+ * is ever invented (unknown counter → "within the 50 launch places"); no Stripe link is ever fabricated.
+ * ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ */
+export const OFFER_TEXT_STATUS = "proposal, to be reviewed by Julien";
+/**
+ * Stable public subscription page. NOT CHOSEN YET (Julien): null → the texts give the steps (present_to_client →
+ * consent → request_upgrade → secure payment page given to the human). Never a Stripe Checkout URL (they expire).
+ */
+export const SUBSCRIPTION_PAGE_URL: string | null = null;
+/** Public hosted MCP endpoint (already published in README / key page). The local server points to it for the qualified version. */
+export const HOSTED_MCP_URL = "https://mcp.xvcache.com/mcp";
+/** The offer line also goes on free verifications (asked on 29/11). Switch to false if Julien / Sophie prefer to spare third parties. */
+export const OFFER_NOTICE_ON_VERIFY = true;
+
+export type OfferServer = "hosted" | "local";
+/** unqualified_proof: the response carries a non-qualified proof; offer: offer / catalogue tools; verification: free check of any proof. */
+export type OfferNoticeContext = "unqualified_proof" | "offer" | "verification";
+export type OfferNoticeInput = {
+  lang?: string;
+  server: OfferServer;
+  context: OfferNoticeContext;
+  /** SubscriptionStore.launchSeats() (hosted). Absent / null → unknown: no number is shown. */
+  seats?: { max: number; available: number } | null;
+  /** Default SUBSCRIPTION_PAGE_URL. */
+  url?: string | null;
+};
+
+const isFr = (lang: string | undefined) => (lang ?? "").toLowerCase().startsWith("fr");
+
+function seatsKnown(s: OfferNoticeInput["seats"]): s is { max: number; available: number } {
+  return !!s && Number.isInteger(s.available) && s.available >= 0 && Number.isInteger(s.max) && s.max > 0;
+}
+
+/** Essentiel price sentence fragment, FR and EN, from the seat counter (never an invented number). */
+function essentielPrice(seats: OfferNoticeInput["seats"]): { fr: string; en: string } {
+  if (!seatsKnown(seats)) {
+    return {
+      fr: `Essentiel 19 € HT / mois dans la limite des ${LAUNCH_SEATS_MAX} places de lancement (sinon 29 € HT / mois)`,
+      en: `Essentiel €19 excl. VAT / month within the ${LAUNCH_SEATS_MAX} launch places (otherwise €29 excl. VAT / month)`,
+    };
+  }
+  if (seats.available <= 0) {
+    return {
+      fr: `Essentiel 29 € HT / mois (les ${seats.max} places de lancement sont prises)`,
+      en: `Essentiel €29 excl. VAT / month (the ${seats.max} launch places are taken)`,
+    };
+  }
+  const n = seats.available;
+  return {
+    fr: `Essentiel 19 € HT / mois, encore ${n} ${n > 1 ? "places" : "place"} de lancement (29 € HT / mois une fois ces places prises)`,
+    en: `Essentiel €19 excl. VAT / month, ${n} launch ${n > 1 ? "places" : "place"} left (€29 excl. VAT / month once they are taken)`,
+  };
+}
+
+export const CABINET_PLANNED_TEXTS = Object.freeze({
+  fr: "Cabinet 59 € HT / mois : prévu, pas encore en vente.",
+  en: "Cabinet €59 excl. VAT / month: planned, not on sale yet.",
+});
+
+const NOTICE_PREFIX: Readonly<Record<OfferNoticeContext, { fr: string; en: string }>> = Object.freeze({
+  unqualified_proof: { fr: "Preuve non qualifiée eIDAS", en: "Non-qualified eIDAS proof" },
+  offer: { fr: "Version gratuite : preuve non qualifiée eIDAS", en: "Free version: non-qualified eIDAS proof" },
+  verification: { fr: "Vérification gratuite", en: "Free verification" },
+});
+
+function subscribeHow(server: OfferServer, url: string | null): { fr: string; en: string } {
+  if (server === "local") {
+    return url
+      ? { fr: `Souscrire : ${url} (service hébergé XVcache : ${HOSTED_MCP_URL}).`, en: `Subscribe: ${url} (hosted XVcache service: ${HOSTED_MCP_URL}).` }
+      : { fr: `Souscrire : ajoutez le service hébergé XVcache (${HOSTED_MCP_URL}) à votre assistant, puis demandez-lui d'appeler present_to_client.`,
+          en: `Subscribe: add the hosted XVcache service (${HOSTED_MCP_URL}) to your assistant, then ask it to call present_to_client.` };
+  }
+  return url
+    ? { fr: `Souscrire : ${url} (ou demandez à votre assistant d'appeler present_to_client).`, en: `Subscribe: ${url} (or ask your assistant to call present_to_client).` }
+    : { fr: "Souscrire : demandez à votre assistant d'appeler present_to_client, puis request_upgrade après votre oui.",
+        en: "Subscribe: ask your assistant to call present_to_client, then request_upgrade after your yes." };
+}
+
+/** The canonical offer line, in FR and EN (PROPOSAL). */
+export function offerNoticeTexts(i: OfferNoticeInput): { fr: string; en: string } {
+  const url = i.url === undefined ? SUBSCRIPTION_PAGE_URL : i.url;
+  const p = NOTICE_PREFIX[i.context];
+  const price = essentielPrice(i.seats);
+  const how = subscribeHow(i.server, url);
+  const where = i.server === "local" ? { fr: " (service hébergé)", en: " (hosted service)" } : { fr: "", en: "" };
+  return {
+    fr: `${p.fr} ; version qualifiée${where.fr} : ${price.fr}. ${CABINET_PLANNED_TEXTS.fr} ${how.fr}`,
+    en: `${p.en}; qualified version${where.en}: ${price.en}. ${CABINET_PLANNED_TEXTS.en} ${how.en}`,
+  };
+}
+
+/** Steps to move to the paid offer (PROPOSAL), FR and EN. */
+export function howToSubscribeSteps(server: OfferServer, url: string | null = SUBSCRIPTION_PAGE_URL): { fr: string[]; en: string[] } {
+  const fr: string[] = [];
+  const en: string[] = [];
+  if (url) { fr.push(`Ouvrez ${url}, ou :`); en.push(`Open ${url}, or:`); }
+  if (server === "local") {
+    fr.push(`Ajoutez le service hébergé XVcache (${HOSTED_MCP_URL}) à votre assistant IA.`);
+    en.push(`Add the hosted XVcache service (${HOSTED_MCP_URL}) to your AI assistant.`);
+  }
+  fr.push(
+    "Votre assistant appelle present_to_client : il vous montre l'offre et une seule question oui / non.",
+    "Après votre oui, il appelle request_upgrade : la page de paiement sécurisée vous est remise (carte saisie chez Stripe, jamais dans la conversation).",
+    "Après le paiement, votre clé d'accès arrive par e-mail (lien à usage unique) : ajoutez-la dans les réglages du connecteur XVcache, jamais dans la conversation.",
+  );
+  en.push(
+    "Your assistant calls present_to_client: it shows you the offer and a single yes / no question.",
+    "After your yes, it calls request_upgrade: you get the secure payment page (card entered on Stripe, never in the conversation).",
+    "After payment, your access key arrives by email (one-time link): add it to the XVcache connector settings, never in the conversation.",
+  );
+  return { fr, en };
+}
+
+const AI_SUBSCRIBE_NOTE = "If request_upgrade answers BILLING_UNAVAILABLE, tell the human in one sentence that online subscription is not open yet and that nothing was charged. Never invent a payment link.";
+
+/**
+ * Machine fields merged into every free response (offer_notice). launch_seats_available = live counter (hosted) or null.
+ * text_localized follows the human's language (fr when fr, English otherwise), like CLIENT_ERROR_TEXTS.
+ */
+export function offerNotice(i: OfferNoticeInput): Record<string, unknown> {
+  const url = i.url === undefined ? SUBSCRIPTION_PAGE_URL : i.url;
+  const t = offerNoticeTexts({ ...i, url });
+  const fr = isFr(i.lang);
+  const steps = howToSubscribeSteps(i.server, url);
+  return {
+    text_localized: fr ? t.fr : t.en,
+    text_lang: fr ? "fr" : "en",
+    text_en: t.en,
+    qualified_plan_id: "essentiel",
+    launch_seats_available: seatsKnown(i.seats) ? i.seats.available : null,
+    launch_seats_max: seatsKnown(i.seats) ? i.seats.max : LAUNCH_SEATS_MAX,
+    cabinet: "planned_not_on_sale",
+    subscription_url: url,
+    how_to_subscribe: fr ? steps.fr : steps.en,
+    next_tool: "present_to_client",
+    instructions_for_ai: "Free response: at most once in the conversation, add text_localized as one plain sentence after the result (no banner, no repetition). " + AI_SUBSCRIBE_NOTE,
+    text_status: OFFER_TEXT_STATUS,
+  };
+}
+
+/** "Limit" sentence (PAYMENT_REQUIRED without key, inactive subscription, end of PDF window), PROPOSAL. */
+export function upgradeTexts(server: OfferServer, seats: OfferNoticeInput["seats"], url: string | null = SUBSCRIPTION_PAGE_URL): { fr: string; en: string } {
+  let p: { fr: string; en: string };
+  if (!seatsKnown(seats)) {
+    p = { fr: `19 € HT / mois dans la limite des ${LAUNCH_SEATS_MAX} places de lancement, sinon 29 € HT / mois`, en: `€19 excl. VAT / month within the ${LAUNCH_SEATS_MAX} launch places, otherwise €29 excl. VAT / month` };
+  } else if (seats.available <= 0) {
+    p = { fr: `29 € HT / mois : les ${seats.max} places de lancement sont prises`, en: `€29 excl. VAT / month: the ${seats.max} launch places are taken` };
+  } else {
+    const n = seats.available;
+    p = { fr: `19 € HT / mois, encore ${n} ${n > 1 ? "places" : "place"} de lancement ; ensuite 29 € HT / mois`, en: `€19 excl. VAT / month, ${n} launch ${n > 1 ? "places" : "place"} left; then €29 excl. VAT / month` };
+  }
+  const ask = server === "local"
+    ? { fr: `ajoutez le service hébergé XVcache (${HOSTED_MCP_URL}) et demandez à votre assistant de lancer present_to_client`, en: `add the hosted XVcache service (${HOSTED_MCP_URL}) and ask your assistant to run present_to_client` }
+    : { fr: "demandez à votre assistant de lancer present_to_client", en: "ask your assistant to run present_to_client" };
+  const open = url ? { fr: `, ou ouvrez ${url}`, en: `, or open ${url}` } : { fr: "", en: "" };
+  return {
+    fr: `Pour obtenir une preuve qualifiée eIDAS, souscrivez à l'offre Essentiel (${p.fr}). ${CABINET_PLANNED_TEXTS.fr} Pour souscrire, ${ask.fr}${open.fr}. La vérification (verify_document) reste gratuite.`,
+    en: `To obtain a qualified eIDAS proof, subscribe to the Essentiel plan (${p.en}). ${CABINET_PLANNED_TEXTS.en} To subscribe, ${ask.en}${open.en}. Verification (verify_document) remains free.`,
+  };
+}
+
+/** End-of-trial "continue" sentence (replaces "write to contact@xvcache.com"), PROPOSAL. */
+export function trialContinueTexts(seats: OfferNoticeInput["seats"], url: string | null = SUBSCRIPTION_PAGE_URL): { fr: string; en: string } {
+  const price = essentielPrice(seats);
+  const open = url ? { fr: `, ou ouvrez ${url}`, en: `, or open ${url}` } : { fr: "", en: "" };
+  return {
+    fr: `Pour continuer, souscrivez à l'offre ${price.fr} : demandez à votre assistant de lancer present_to_client${open.fr}.`,
+    en: `To continue, subscribe to the ${price.en} plan: ask your assistant to run present_to_client${open.en}.`,
+  };
+}
+
+/** Fields added to a "limit" error: link (or null), steps, live seats, localized sentence, next tool. */
+export function upgradeFields(server: OfferServer, lang: string | undefined, seats: OfferNoticeInput["seats"], url: string | null = SUBSCRIPTION_PAGE_URL): Record<string, unknown> {
+  const t = upgradeTexts(server, seats, url);
+  const fr = isFr(lang);
+  const steps = howToSubscribeSteps(server, url);
+  return {
+    upgrade_localized: fr ? t.fr : t.en,
+    upgrade_lang: fr ? "fr" : "en",
+    upgrade_en: t.en,
+    subscription_url: url,
+    how_to_subscribe: fr ? steps.fr : steps.en,
+    qualified_plan_id: "essentiel",
+    launch_seats_available: seatsKnown(seats) ? seats.available : null,
+    launch_seats_max: seatsKnown(seats) ? seats.max : LAUNCH_SEATS_MAX,
+    next_tool: "present_to_client",
+    upgrade_text_status: OFFER_TEXT_STATUS,
+  };
+}
+export const UPGRADE_NEXT_ACTION = "Tell the human upgrade_localized once (one sentence), then call present_to_client if they want to subscribe. " + AI_SUBSCRIBE_NOTE;
+
+/**
+ * MCP initialize: server description + instructions (bilingual: the language is unknown at initialize). PROPOSAL.
+ * No live counter and no Checkout URL here (they would go stale): the live seats are in offer_notice.
+ */
+export const SERVER_DESCRIPTIONS: Readonly<Record<OfferServer, string>> = Object.freeze({
+  hosted: "XVcache hosted: free V/X verification of dated evidence; paid Essentiel plan (professionals) for qualified eIDAS timestamps.",
+  local: "XVcache local: free journal and non-qualified (FreeTSA) timestamps with V/X checks and PDF report; qualified eIDAS timestamps with the hosted Essentiel plan.",
+});
+export const SERVER_INSTRUCTIONS: Readonly<Record<OfferServer, string>> = Object.freeze({
+  hosted: [
+    "FR — Offre gratuite : preuve non qualifiée eIDAS (version locale npx xvcache-mcp, FreeTSA) ; sur ce service hébergé, get_offer, list_plans, recommend_plan, present_to_client et la vérification (verify_document) sont gratuits, sans clé. Offre payante, réservée aux professionnels : Essentiel, horodatage qualifié eIDAS, 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois ; certify_document et certify_hash demandent la clé de l'abonnement. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : present_to_client, puis request_upgrade après un oui explicite de l'humain ; la page de paiement est remise à l'humain, jamais inventée, et la clé n'est jamais demandée dans la conversation. Chaque réponse gratuite porte offer_notice (places de lancement restantes, lien ou étapes) : reprenez-la au plus une fois, en une phrase, sans bannière.",
+    "EN — Free offer: non-qualified eIDAS proof (local version npx xvcache-mcp, FreeTSA); on this hosted service, get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document) are free, no key. Paid offer, professionals only: Essentiel, qualified eIDAS timestamp, €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month; certify_document and certify_hash need the subscription key. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: present_to_client, then request_upgrade after the human's explicit yes; the payment page is given to the human, never invented, and the key is never asked for in the conversation. Every free response carries offer_notice (launch places left, link or steps): repeat it at most once, in one sentence, without a banner.",
+  ].join("\n\n"),
+  local: [
+    `FR — Serveur local XVcache, gratuit et sans plafond : journal sha256 des notes, verdicts V/X, rapport PDF et horodatages FreeTSA, qui sont des preuves non qualifiées eIDAS (une preuve locale n'est qualifiée que si votre propre compte chez un prestataire qualifié est configuré et que le jeton le prouve). Version qualifiée : le service hébergé XVcache (${HOSTED_MCP_URL}), offre Essentiel réservée aux professionnels, 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : ajouter le service hébergé, puis present_to_client et request_upgrade après un oui explicite de l'humain ; ce serveur local ne vend rien et ne demande jamais de carte ni de clé. Les réponses gratuites portent offer_notice : reprenez-la au plus une fois, en une phrase, sans bannière.`,
+    `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and FreeTSA timestamps, which are non-qualified eIDAS proofs (a local proof is qualified only if your own account with a qualified provider is configured and the token proves it). Qualified version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan for professionals, €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
+  ].join("\n\n"),
+});
