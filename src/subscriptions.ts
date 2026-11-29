@@ -320,6 +320,9 @@ type StoreFile = {
   stripe_events?: string[];
   /** L4 webhook: last known status per Stripe subscription (events can arrive out of order). */
   stripe_subs?: Record<string, StripeSubState>;
+  /** invoice id / payment_intent id → subscription id, so charge.refunded can find the key without a Stripe read. */
+  stripe_invoice_subs?: Record<string, string>;
+  stripe_pi_subs?: Record<string, string>;
   /** Oracle phase 3 (point 2): Stripe objects (sub_…, in_…) whose XVcache mark was seen on a signed webhook event. */
   xvcache_marks?: Record<string, { at: string; event: string }>;
   /** L4 webhook: paid checkouts that carried no (or an unknown) client_reference_id — to be handled by the operator. */
@@ -396,7 +399,7 @@ type BillingEventBody =
   | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus; cancel_at_period_end?: boolean; price_ids?: string[]; trial_missing_payment_method?: string; has_payment_method?: boolean;
       /** Julien 16h08: Stripe cancel_at (seconds, null when none) and trial_end, to tell a cancellation AT the trial end. */
       cancel_at?: number | null; trial_end?: number }
-  | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string; amount_paid?: number; currency?: string }
+  | { id: string; created: number; kind: "invoice_paid" | "invoice_failed"; subscription?: string; customer?: string; amount_paid?: number; currency?: string; invoice?: string; payment_intent?: string }
   | { id: string; created: number; kind: "dispute"; customer?: string; charge?: string }
   /** Oracle phase 3 (point 3): a payment method appeared on a CUSTOMER (payment_method.attached / customer.updated). */
   | { id: string; created: number; kind: "customer_card"; customer?: string }
@@ -409,6 +412,8 @@ type BillingEventBody =
    * on sale). Recorded once (event id) → URGENT human refund_and_cancel; never an automatic refund.
    */
   | { id: string; created: number; kind: "payment_rejected"; reason: string; session?: string; ref?: string | null; subscription?: string; customer?: string; amount?: number; currency?: string }
+  /** Julien 29/11 20h23: a full refund of a charge linked to a known subscription cuts the key and releases the seat. */
+  | { id: string; created: number; kind: "charge_refunded"; charge?: string; customer?: string; invoice?: string; payment_intent?: string; subscription?: string; amount?: number; amount_refunded?: number; fully_refunded: boolean }
   | { id: string; created: number; kind: "ignored"; type: string };
 
 export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session" | "payment_rejected" | "terms_not_accepted"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
@@ -1760,6 +1765,7 @@ export class SubscriptionStore {
    * - checkout_completed + known ref → mint the API key for that pairing (returned once by get_subscription),
    *   linked to the Stripe customer / subscription.
    * - subscription_status / invoice_* → update the status of the linked record; older events never override newer ones.
+   * - charge_refunded (full only) → status canceled + launch seat released; a later subscription.deleted is a no-op on the seat.
    * - dispute → flag the record (no automatic cut-off; the operator decides).
    */
   applyBillingEvent(ev: BillingEvent): Promise<BillingResult> {
@@ -1784,6 +1790,13 @@ export class SubscriptionStore {
       }
       const bySub = (id?: string) => (id ? data.subscriptions.find((r) => r.stripe_subscription === id) : undefined);
       const byCustomer = (id?: string) => (id ? data.subscriptions.filter((r) => r.stripe_customer === id) : []);
+      const invoices = (data.stripe_invoice_subs ??= {});
+      const pis = (data.stripe_pi_subs ??= {});
+      const linkPayment = (subscription?: string, invoice?: string, payment_intent?: string) => {
+        if (!subscription) return;
+        if (invoice) invoices[invoice] = subscription;
+        if (payment_intent) pis[payment_intent] = subscription;
+      };
       const setSubStatus = (subId: string, status: SubscriptionStatus, at: number, customer?: string, force = false): boolean => {
         const cur = subs[subId];
         // Post-recette f20104a (point 1): Stripe never revives a canceled subscription, so "canceled" always converges, whatever
@@ -2107,6 +2120,7 @@ export class SubscriptionStore {
         }
         case "invoice_paid":
         case "invoice_failed": {
+          linkPayment(ev.subscription, ev.invoice, ev.payment_intent);
           const status: SubscriptionStatus = ev.kind === "invoice_paid" ? "active" : "past_due";
           // V1: first invoice actually paid (> 0) of a launch subscription (e.g. end of a Stripe trial) takes the seat.
           // A failed payment or a 0 € trial invoice never takes one.
@@ -2178,6 +2192,7 @@ export class SubscriptionStore {
           return { duplicate: false, applied: "trial_will_end:info" };
         }
         case "invoice_created": {
+          linkPayment(ev.subscription, ev.invoice);
           // Arbitrage (e): the draft invoice (~1 h before Stripe finalises and charges it) of a TRIAL subscription is never
           // consented (conversions are new subscriptions) → stop it: auto_advance off, void, cancel (StripeServerApi when
           // wired; otherwise URGENT human action due within 1 h) + alert.
@@ -2226,6 +2241,28 @@ export class SubscriptionStore {
           if (!trials.length) return { duplicate: false, applied: "customer_card:no_trial" };
           const operator_actions = trials.map(([sub]) => queueAction("stop_trial_charges", "trial_card_added", { subscription: sub, priority: "urgent" }));
           return { duplicate: false, applied: `customer_card:stop_trial_charges:${operator_actions.length}`, operator_actions };
+        }
+        case "charge_refunded": {
+          // Julien 29/11 20h23: only a FULL refund cuts the key and releases the launch seat.
+          // A partial refund is ignored (ambiguous: a goodwill credit must not end access).
+          linkPayment(ev.subscription, ev.invoice, ev.payment_intent);
+          if (!ev.fully_refunded) return { duplicate: false, applied: "charge_refunded:partial_ignored" };
+          let subId = ev.subscription || (ev.invoice ? invoices[ev.invoice] : undefined) || (ev.payment_intent ? pis[ev.payment_intent] : undefined);
+          if (!subId && ev.customer) {
+            const live = [...new Set(byCustomer(ev.customer).filter((r) => r.stripe_subscription && r.status !== "canceled").map((r) => r.stripe_subscription!))];
+            if (live.length === 1) subId = live[0];
+            else if (live.length > 1) return { duplicate: false, applied: "charge_refunded:ambiguous_customer" };
+            else {
+              const all = [...new Set(byCustomer(ev.customer).map((r) => r.stripe_subscription).filter((x): x is string => !!x))];
+              if (all.length === 1) subId = all[0];
+            }
+          }
+          if (!subId) return { duplicate: false, applied: "charge_refunded:unlinked" };
+          linkPayment(subId, ev.invoice, ev.payment_intent);
+          const already = bySub(subId)?.status === "canceled";
+          const ok = setSubStatus(subId, "canceled", ev.created, ev.customer);
+          const released = ok && releaseSeat(subId);
+          return { duplicate: false, applied: "charge_refunded:" + (already ? "already_canceled" : "canceled") + (released ? ":launch_seat_released" : "") };
         }
         case "dispute": {
           const recs = byCustomer(ev.customer);

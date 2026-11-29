@@ -16,6 +16,7 @@ Tous obligatoires (`HANDLED_EVENTS` dans `src/stripe-webhook.ts`) :
 - `invoice.paid`
 - `invoice.payment_failed`
 - `charge.dispute.created`
+- `charge.refunded` — remboursement **total** d'une charge liée à un abonnement connu : la clé passe à `canceled` et la place de lancement est libérée (idempotent si `customer.subscription.deleted` arrive ensuite). Un remboursement partiel ne coupe pas la clé (règle ambiguë, Julien 29/11 20h23 : coupure seulement sur un remboursement total).
 - `payment_method.attached` — carte ajoutée sur le CLIENT d'un essai → `stop_trial_charges` tout de suite (Oracle phase 3)
 - `customer.updated` — moyen de paiement par défaut du client (même raison)
 

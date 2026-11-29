@@ -38,6 +38,8 @@ export const HANDLED_EVENTS = [
   "invoice.paid",
   "invoice.payment_failed",
   "charge.dispute.created",
+  // Julien 29/11 20h23: a full refund cuts the key and releases the launch seat (idempotent with subscription.deleted).
+  "charge.refunded",
   // Oracle phase 3 (point 3): a card added on the CUSTOMER of a trial (not on the subscription) → stop_trial_charges at
   // once, days before the draft invoice, instead of relying on the ~1 h window after invoice.created.
   "payment_method.attached",
@@ -135,6 +137,8 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         customer: idOf(o.customer),
         amount_paid: intOf(o.amount_paid),
         currency: currencyOf(o.currency),
+        invoice: typeof o.id === "string" ? o.id : undefined,
+        payment_intent: idOf(o.payment_intent) ?? idOf(o.payments?.data?.[0]?.payment?.payment_intent),
       };
     case "customer.subscription.trial_will_end":
       return { id, created, kind: "trial_will_end", subscription: String(o.id ?? ""), customer: idOf(o.customer), trial_end: intOf(o.trial_end) };
@@ -152,6 +156,27 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         ? { id, created, kind: "customer_card", customer: o.id } : { id, created, kind: "ignored", type: String(evt.type) };
     case "charge.dispute.created":
       return { id, created, kind: "dispute", charge: idOf(o.charge), customer: idOf(o.customer) ?? idOf(o.charge?.customer) };
+    case "charge.refunded": {
+      // Full refund only (Charge.refunded, or amount_refunded >= amount). A partial refund is ambiguous
+      // (goodwill credit while the subscription continues) and does not cut the key (Julien 29/11 20h23).
+      const amount = intOf(o.amount) ?? 0;
+      const amount_refunded = intOf(o.amount_refunded) ?? 0;
+      const inv = o.invoice;
+      const invoice = typeof inv === "string" ? inv : idOf(inv);
+      const subscription = (inv && typeof inv === "object")
+        ? (idOf(inv.subscription) ?? idOf(inv.parent?.subscription_details?.subscription))
+        : undefined;
+      return {
+        id, created, kind: "charge_refunded",
+        charge: typeof o.id === "string" ? o.id : undefined,
+        customer: idOf(o.customer),
+        ...(invoice ? { invoice } : {}),
+        ...(idOf(o.payment_intent) ? { payment_intent: idOf(o.payment_intent) } : {}),
+        ...(subscription ? { subscription } : {}),
+        amount, amount_refunded,
+        fully_refunded: o.refunded === true || (amount > 0 && amount_refunded >= amount),
+      };
+    }
     default:
       return { id, created, kind: "ignored", type: String(evt.type ?? "") };
   }

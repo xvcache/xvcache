@@ -75,6 +75,23 @@ test("normalize: invoice subscription id from old (invoice.subscription) and new
   assert.equal(d.kind === "subscription_status" && d.status, "canceled");
 });
 
+test("normalize: charge.refunded is fully refunded only when refunded=true or amount_refunded covers the charge", () => {
+  const full = normalizeStripeEvent(evt("charge.refunded", { id: "ch_full", customer: "cus_1", invoice: "in_1", payment_intent: "pi_1", amount: 1900, amount_refunded: 1900, refunded: true }));
+  assert.equal(full.kind, "charge_refunded");
+  if (full.kind !== "charge_refunded") throw new Error("unreachable");
+  assert.equal(full.fully_refunded, true);
+  assert.equal(full.invoice, "in_1");
+  assert.equal(full.payment_intent, "pi_1");
+  assert.equal(full.customer, "cus_1");
+  const fromInv = normalizeStripeEvent(evt("charge.refunded", { id: "ch_exp", customer: "cus_1", invoice: { id: "in_2", subscription: "sub_from_inv" }, amount: 2900, amount_refunded: 2900, refunded: true }));
+  assert.equal(fromInv.kind === "charge_refunded" && fromInv.subscription, "sub_from_inv");
+  assert.equal(fromInv.kind === "charge_refunded" && fromInv.invoice, "in_2");
+  const partial = normalizeStripeEvent(evt("charge.refunded", { id: "ch_part", customer: "cus_1", amount: 1900, amount_refunded: 500, refunded: false }));
+  assert.equal(partial.kind === "charge_refunded" && partial.fully_refunded, false);
+  const covered = normalizeStripeEvent(evt("charge.refunded", { id: "ch_cov", amount: 1900, amount_refunded: 1900, refunded: false }));
+  assert.equal(covered.kind === "charge_refunded" && covered.fully_refunded, true);
+});
+
 test("payment link billing: client_reference_id is the public pairing ref (never the pairing code)", async () => {
   const b = paymentLinkBilling(LINK)!;
   const r = await b.createCheckout({ plan_id: "coffre-horodate", lang: "fr" as any, consent_quote: "oui", consent_at: "x", pairing_code: "xvp_secret", email: "a@b.eu" });
