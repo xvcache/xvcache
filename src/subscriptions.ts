@@ -1,8 +1,8 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_ACCEPTANCE_REQUIRED, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, TERMS_VERSION, isOptionalPhoneValid, addCalendarMonths, addCalendarYears, TRIAL_DATA_RETENTION_MONTHS, TRIAL_TERMS_ACCEPTANCE_RETENTION_YEARS, PROSPECTING_DATA_RETENTION_YEARS, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_ACCEPTANCE_REQUIRED, TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS, addBusinessDaysParis, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, TERMS_VERSION, isOptionalPhoneValid, addCalendarMonths, addCalendarYears, TRIAL_DATA_RETENTION_MONTHS, TRIAL_TERMS_ACCEPTANCE_RETENTION_YEARS, PROSPECTING_DATA_RETENTION_YEARS, type TrialEndSeatsFullOption } from "./v1-rules.js";
 import type { MarketingOppositionRecord, MarketingOppositionSource, ProspectingRecord } from "./commercial-email.js";
 export type { MarketingOppositionRecord, ProspectingRecord } from "./commercial-email.js";
 
@@ -360,8 +360,10 @@ type StoreFile = {
 
 export type LaunchReservation = {
   id: string; created_at: string; state: "open" | "completed" | "released"; purpose: "new" | "trial_conversion";
-  session_id?: string; session_expires_at?: string; released_at?: string; release_reason?: "expired" | "async_payment_failed" | "session_create_failed";
+  session_id?: string; session_expires_at?: string; released_at?: string; release_reason?: "expired" | "async_payment_failed" | "session_create_failed" | "terms_hold_expired";
   subscription?: string;
+  /** ISO: keep this reservation open until this instant (2 Paris business days after terms_not_accepted). */
+  terms_hold_until?: string;
 };
 export type ServerSessionRecord = {
   session_id: string; created_at: string; expires_at: string; plan_id: string; trial: boolean; purpose: "new" | "trial" | "trial_conversion";
@@ -509,7 +511,37 @@ function buildTrialTermsAcceptance(d: KeyDeliveryRecord, o: { terms_version?: st
   return acc;
 }
 
-function rememberMarketingChoice(data: StoreFile, email: string, acc: TrialTermsAcceptance, at: string): void {
+function prospectingLastInbound(row: ProspectingRecord): string {
+  return row.last_inbound_contact_at || row.last_contact_at || row.created_at;
+}
+
+/** G4 / G5: create or refresh the prospecting record only on inbound contact, and only if there is no opposition. */
+function upsertInboundProspecting(data: StoreFile, o: { email: string; organisation?: string; phone?: string; lang?: string }, at: string): void {
+  const email_hash = contactEmailHash(o.email);
+  if ((data.marketing_opposition ?? []).some((x) => x.email_hash === email_hash)) return;
+  data.prospecting ??= [];
+  const row = data.prospecting.find((x) => x.email_hash === email_hash);
+  const email = o.email.trim().toLowerCase();
+  if (row) {
+    row.last_inbound_contact_at = at;
+    if (o.organisation) row.organisation = o.organisation;
+    if (o.phone) row.phone = o.phone;
+    if (o.lang) row.lang = o.lang;
+    if (!row.email) row.email = email;
+  } else {
+    data.prospecting.push({
+      email_hash,
+      email,
+      ...(o.organisation ? { organisation: o.organisation } : {}),
+      ...(o.phone ? { phone: o.phone } : {}),
+      ...(o.lang ? { lang: o.lang } : {}),
+      last_inbound_contact_at: at,
+      created_at: at,
+    });
+  }
+}
+
+function rememberMarketingChoice(data: StoreFile, email: string, acc: TrialTermsAcceptance, at: string, lang?: string): void {
   const email_hash = contactEmailHash(email);
   if (acc.marketing_opt_out) {
     data.marketing_opposition ??= [];
@@ -519,10 +551,7 @@ function rememberMarketingChoice(data: StoreFile, email: string, acc: TrialTerms
     data.prospecting = (data.prospecting ?? []).filter((x) => x.email_hash !== email_hash);
     return;
   }
-  data.prospecting ??= [];
-  const row = data.prospecting.find((x) => x.email_hash === email_hash);
-  if (row) row.last_contact_at = at;
-  else data.prospecting.push({ email_hash, last_contact_at: at, created_at: at });
+  upsertInboundProspecting(data, { email, organisation: acc.organisation, phone: acc.phone, lang }, at);
 }
 
 export class SubscriptionStore {
@@ -845,6 +874,7 @@ export class SubscriptionStore {
       subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? res.created ?? 0, customer: res.customer,
         trial_origin: true, cancel_scheduled: prev?.cancel_confirmed_once && prev.cancel_scheduled === false ? false : true, cancel_confirmed_once: true };
       const email = c.email ?? "";
+      if (isEmail(email)) upsertInboundProspecting(data, { email, lang: c.lang }, nowIso);
       delete c.email;
       const api_key = newSecret("xvc_", 32);
       // Stripe's deleted may have arrived BEFORE the (replayed) response: the key is then born ended, never "trialing".
@@ -975,11 +1005,12 @@ export class SubscriptionStore {
   /** V1: launch seats taken / left (no personal data). */
   launchSeats(): Promise<LaunchSeatsView> {
     return this.tx((data) => {
+      this.releaseExpiredTermsHoldsSync(data, this.now());
       const max = this.o.launchSeatsMax ?? LAUNCH_SEATS_MAX;
       const held = Object.keys(data.launch_seats?.holders ?? {}).length;
       const reserved = this.openReservations(data);
       return { max, held, reserved, available: Math.max(0, max - held - reserved), overflow: (data.launch_seats?.overflow ?? []).length };
-    }, false);
+    });
   }
 
   /** Arbitrage (a): open short reservations (never expired by the clock: only by a terminal Stripe event). */
@@ -987,6 +1018,7 @@ export class SubscriptionStore {
     return Object.values(data.launch_reservations ?? {}).filter((r) => r.state === "open").length;
   }
   private seatsUsed(data: StoreFile): number {
+    this.releaseExpiredTermsHoldsSync(data, this.now());
     return Object.keys(data.launch_seats?.holders ?? {}).length + this.openReservations(data);
   }
   private newReservation(data: StoreFile, purpose: LaunchReservation["purpose"]): LaunchReservation {
@@ -1185,7 +1217,7 @@ export class SubscriptionStore {
         if (!isOptionalPhoneValid(o.phone)) return { ok: false as const, state: "phone_invalid" as const, lang: d.lang };
         const at = this.now().toISOString();
         d.trial_terms_acceptance = buildTrialTermsAcceptance(d, { ...o, organisation }, at);
-        rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at);
+        rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at, d.lang);
       }
       return { ok: true as const, acceptance: d.trial_terms_acceptance };
     });
@@ -1212,7 +1244,7 @@ export class SubscriptionStore {
           if (!isOptionalPhoneValid(o.phone)) return { ok: false as const, state: "phone_invalid" as const, lang: d.lang };
           const at = this.now().toISOString();
           d.trial_terms_acceptance = buildTrialTermsAcceptance(d, { ...o, organisation }, at);
-          rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at);
+          rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at, d.lang);
         }
         if (!d.trial_terms_acceptance) return { ok: false as const, state: "terms_not_accepted" as const, lang: d.lang };
       }
@@ -1260,16 +1292,56 @@ export class SubscriptionStore {
     });
   }
 
-  recordProspectingContact(email: string, at?: Date): Promise<void> {
-    const email_hash = contactEmailHash(email);
+  /** Inbound contact only (reply, request, new trial, acceptance). Never call this from an outbound commercial send (G5). */
+  recordProspectingContact(email: string, at?: Date, extra?: { organisation?: string; phone?: string; lang?: string }): Promise<void> {
     const when = (at ?? this.now()).toISOString();
     return this.tx((data) => {
-      if ((data.marketing_opposition ?? []).some((x) => x.email_hash === email_hash)) return;
-      data.prospecting ??= [];
-      const row = data.prospecting.find((x) => x.email_hash === email_hash);
-      if (row) row.last_contact_at = when;
-      else data.prospecting.push({ email_hash, last_contact_at: when, created_at: when });
+      upsertInboundProspecting(data, { email, ...extra }, when);
     });
+  }
+
+  addMarketingOppositionByHash(email_hash: string, source: MarketingOppositionSource = "list"): Promise<void> {
+    const at = this.now().toISOString();
+    return this.tx((data) => {
+      data.marketing_opposition ??= [];
+      if (!data.marketing_opposition.some((x) => x.email_hash === email_hash)) {
+        data.marketing_opposition.push({ email_hash, at, source });
+      }
+      data.prospecting = (data.prospecting ?? []).filter((x) => x.email_hash !== email_hash);
+    });
+  }
+
+  async issueUnsubscribeToken(email: string, lang?: string): Promise<string> {
+    const key = await this.getWrapKey();
+    const payload = Buffer.from(JSON.stringify({ h: contactEmailHash(email), l: lang === "fr" ? "fr" : "en", v: 1 }), "utf8").toString("base64url");
+    const sig = createHmac("sha256", key).update("unsubscribe:" + payload).digest("base64url");
+    return `${payload}.${sig}`;
+  }
+
+  async verifyUnsubscribeToken(token: string): Promise<{ ok: true; email_hash: string; lang: string } | { ok: false }> {
+    const i = token.lastIndexOf(".");
+    if (i <= 0) return { ok: false };
+    const payload = token.slice(0, i);
+    const sig = token.slice(i + 1);
+    const key = await this.getWrapKey();
+    const expected = createHmac("sha256", key).update("unsubscribe:" + payload).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false };
+    try {
+      const o = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { h?: string; l?: string; v?: number };
+      if (typeof o.h !== "string" || !/^[0-9a-f]{64}$/.test(o.h)) return { ok: false };
+      return { ok: true, email_hash: o.h, lang: o.l === "fr" ? "fr" : "en" };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async consumeUnsubscribeToken(token: string): Promise<{ ok: true; email_hash: string; lang: string } | { ok: false }> {
+    const v = await this.verifyUnsubscribeToken(token);
+    if (!v.ok) return v;
+    await this.addMarketingOppositionByHash(v.email_hash, "unsubscribe");
+    return v;
   }
 
   listProspecting(): Promise<ProspectingRecord[]> {
@@ -1281,19 +1353,22 @@ export class SubscriptionStore {
   }
 
   /**
-   * Purge expired personal data:
-   * - trial operational data (including optional phone) 6 months after the trial ends;
-   * - Terms-acceptance proof (company name, email, date, version) 5 years after acceptance;
-   * - prospecting records 3 years after the last contact.
+   * Purge expired personal data (G3):
+   * - 6 months after the trial ends: operational trial data including the delivery email
+   *   (the acceptance proof and the prospecting record are kept);
+   * - 5 years after acceptance: the Terms-acceptance proof;
+   * - 3 years after the last inbound contact: the prospecting record.
    * The opposition list is kept so an objection continues to be honoured.
+   * Also releases launch-seat holds whose 2 Paris business days have elapsed (G7).
    */
-  purgeExpiredPersonalData(now?: Date): Promise<{ purged_prospecting: number; purged_trial_data: number; purged_acceptance: number }> {
+  purgeExpiredPersonalData(now?: Date): Promise<{ purged_prospecting: number; purged_trial_data: number; purged_acceptance: number; released_terms_holds: number }> {
     const at = now ?? this.now();
     return this.tx((data) => {
+      const released_terms_holds = this.releaseExpiredTermsHoldsSync(data, at);
       let purged_prospecting = 0, purged_trial_data = 0, purged_acceptance = 0;
       const kept: ProspectingRecord[] = [];
       for (const row of data.prospecting ?? []) {
-        if (at.getTime() >= addCalendarYears(new Date(row.last_contact_at), PROSPECTING_DATA_RETENTION_YEARS).getTime()) {
+        if (at.getTime() >= addCalendarYears(new Date(prospectingLastInbound(row)), PROSPECTING_DATA_RETENTION_YEARS).getTime()) {
           purged_prospecting += 1;
         } else kept.push(row);
       }
@@ -1307,10 +1382,10 @@ export class SubscriptionStore {
             delete d.trial_terms_acceptance.phone;
             changed = true;
           }
-          if (d.email && d.trial_terms_acceptance) {
-            // operational address on the delivery is not part of the 5-year proof once the trial data expires
-            // (the proof keeps its own email copy).
-            if (!d.trial_data_purged_at) changed = true;
+          if (d.email) {
+            // Operational delivery address: not part of the 5-year proof (the proof keeps its own email copy).
+            d.email = "";
+            changed = true;
           }
           if (changed || !d.trial_data_purged_at) {
             d.trial_data_purged_at = at.toISOString();
@@ -1323,8 +1398,35 @@ export class SubscriptionStore {
           purged_acceptance += 1;
         }
       }
-      return { purged_prospecting, purged_trial_data, purged_acceptance };
+      return { purged_prospecting, purged_trial_data, purged_acceptance, released_terms_holds };
     });
+  }
+
+  releaseExpiredTermsHolds(now?: Date): Promise<{ released: number }> {
+    const at = now ?? this.now();
+    return this.tx((data) => ({ released: this.releaseExpiredTermsHoldsSync(data, at) }));
+  }
+
+  private releaseExpiredTermsHoldsSync(data: StoreFile, at: Date): number {
+    let released = 0;
+    for (const r of Object.values(data.launch_reservations ?? {})) {
+      if (r.state !== "open" || !r.terms_hold_until) continue;
+      if (at.getTime() >= Date.parse(r.terms_hold_until)) {
+        r.state = "released";
+        r.released_at = at.toISOString();
+        r.release_reason = "terms_hold_expired";
+        released += 1;
+      }
+    }
+    return released;
+  }
+
+  private holdReservationForTerms(data: StoreFile, reservationId: string | undefined, from: Date): void {
+    const r = reservationId ? data.launch_reservations?.[reservationId] : undefined;
+    if (!r || r.state !== "open") return;
+    if (!r.terms_hold_until) {
+      r.terms_hold_until = addBusinessDaysParis(from, TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS).toISOString();
+    }
   }
 
   private async load(): Promise<StoreFile> {
@@ -1819,6 +1921,7 @@ export class SubscriptionStore {
           const a = queueAction("review_terms_not_accepted", "terms_not_accepted", { subscription: ev.subscription, priority: "urgent", options: TERMS_NOT_ACCEPTED_OPTIONS });
           const created = (data.operator_actions ?? []).length > before;
           a.rejected_reason ??= `terms_of_service:${ev.terms_of_service ?? "absent"}`;
+          this.holdReservationForTerms(data, ss.reservation_id, this.now());
           return { duplicate: false, applied: `terms_not_accepted:no_conversion${created ? "" : ":action_exists"}`, rejected: "terms_not_accepted", ...(created ? { operator_action: a } : {}) };
         }
         const refused = launchCheckoutRefused(ss.plan_id, undefined, ss.reservation_id);
@@ -1915,6 +2018,7 @@ export class SubscriptionStore {
             const a = queueAction("review_terms_not_accepted", "terms_not_accepted", { subscription: ev.subscription, priority: "urgent", options: TERMS_NOT_ACCEPTED_OPTIONS });
             const created = (data.operator_actions ?? []).length > before;
             a.rejected_reason ??= `terms_of_service:${ev.terms_of_service ?? "absent"}`;
+            this.holdReservationForTerms(data, ss?.reservation_id ?? p.reservation_id, this.now());
             return { duplicate: false, applied: `terms_not_accepted:no_key${created ? "" : ":action_exists"}`, rejected: "terms_not_accepted", ...(created ? { operator_action: a } : {}) };
           }
           const refused = launchCheckoutRefused(p.plan_id, p, ss?.reservation_id ?? p.reservation_id);
@@ -2098,6 +2202,10 @@ export class SubscriptionStore {
           ss.state = ev.state;
           const r = ss.reservation_id ? data.launch_reservations?.[ss.reservation_id] : undefined;
           if (r && r.state === "open") {
+            const holdUntil = r.terms_hold_until ? Date.parse(r.terms_hold_until) : 0;
+            if (holdUntil && this.now().getTime() < holdUntil) {
+              return { duplicate: false, applied: `checkout_terminal:${ev.state}:reservation_held` };
+            }
             r.state = "released"; r.released_at = nowIso; r.release_reason = ev.state;
             afterSeatChange();
             return withLinkActions({ duplicate: false, applied: `checkout_terminal:${ev.state}:reservation_released` });

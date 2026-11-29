@@ -515,6 +515,32 @@ export const SUBSCRIPTION_PAGE_URL: string | null = null;
 /** Sophie point 2: links of the consent sentence. null until the final public URLs exist (then the sentence shows them). */
 export const TERMS_URL: string | null = null;
 export const PRIVACY_URL: string | null = null;
+/**
+ * G1 (Sophie, 29/11/2026): TRIAL_LIVE must stay false while any of TERMS_VERSION, TERMS_URL or PRIVACY_URL is null.
+ * TERMS_VERSION is not invented here; it stays null until the Terms are published.
+ */
+export function trialLivePreconditionsMet(
+  termsVersion: string | null = TERMS_VERSION,
+  termsUrl: string | null = TERMS_URL,
+  privacyUrl: string | null = PRIVACY_URL,
+): boolean {
+  const filled = (v: string | null | undefined) => typeof v === "string" && v.trim().length > 0;
+  return filled(termsVersion) && filled(termsUrl) && filled(privacyUrl);
+}
+export function assertTrialLiveAllowed(trialLive: boolean = TRIAL_LIVE): void {
+  if (trialLive === true && !trialLivePreconditionsMet()) {
+    throw new Error("TRIAL_LIVE cannot be true while TERMS_VERSION, TERMS_URL or PRIVACY_URL is null");
+  }
+}
+/** Public privacy pages already on xvcache.com; used on the key page while PRIVACY_URL is still null (G2). */
+export const PUBLIC_PRIVACY_PAGE = Object.freeze({
+  fr: "https://xvcache.com/fr/confidentialite/",
+  en: "https://xvcache.com/privacy/",
+});
+export function privacyPageUrl(lang: string): string {
+  if (PRIVACY_URL && PRIVACY_URL.trim()) return PRIVACY_URL;
+  return lang === "fr" ? PUBLIC_PRIVACY_PAGE.fr : PUBLIC_PRIVACY_PAGE.en;
+}
 /** Public hosted MCP endpoint (already published in README / key page). The local server points to it for the qualified version. */
 export const HOSTED_MCP_URL = "https://mcp.xvcache.com/mcp";
 /**
@@ -872,6 +898,47 @@ export function addCalendarYears(from: Date, years: number): Date {
   return d;
 }
 
+function parisOffsetMs(at: Date): number {
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Paris", timeZoneName: "longOffset" })
+    .formatToParts(at).find((p) => p.type === "timeZoneName")?.value ?? "";
+  const m = name.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+  if (!m) return 3600e3;
+  const sign = m[1] === "-" ? -1 : 1;
+  return sign * ((Number(m[2]) * 60 + Number(m[3] ?? 0)) * 60_000);
+}
+function parisParts(at: Date): { y: number; m: number; d: number; hh: number; mm: number; ss: number; ms: number } {
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const p = Object.fromEntries(fmt.formatToParts(at).map((x) => [x.type, x.value]));
+  return { y: +p.year, m: +p.month, d: +p.day, hh: +p.hour, mm: +p.minute, ss: +p.second, ms: at.getMilliseconds() };
+}
+function fromParisLocal(y: number, m: number, d: number, hh: number, mm: number, ss: number, ms: number): Date {
+  let utc = Date.UTC(y, m - 1, d, hh, mm, ss, ms);
+  for (let i = 0; i < 3; i++) utc = Date.UTC(y, m - 1, d, hh, mm, ss, ms) - parisOffsetMs(new Date(utc));
+  return new Date(utc);
+}
+function nextCivilDay(y: number, m: number, d: number): { y: number; m: number; d: number } {
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
+}
+/**
+ * Add `days` weekdays (Monday–Friday) in the Europe/Paris calendar, keeping the same local time.
+ * Saturday and Sunday are skipped. No public-holiday calendar is applied (Sophie, 29/11/2026).
+ */
+export function addBusinessDaysParis(from: Date, days: number): Date {
+  if (!Number.isFinite(days) || days <= 0) return new Date(from.getTime());
+  let { y, m, d, hh, mm, ss, ms } = parisParts(from);
+  let left = Math.floor(days);
+  while (left > 0) {
+    ({ y, m, d } = nextCivilDay(y, m, d));
+    const wd = new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay();
+    if (wd !== 0 && wd !== 6) left--;
+  }
+  return fromParisLocal(y, m, d, hh, mm, ss, ms);
+}
+
 /**
  * Optional phone on the trial key-link page: empty is valid; a filled value must look like a phone number.
  * Format only (digits, spaces, dots, dashes, parentheses, optional leading +); 8 to 15 digits.
@@ -891,8 +958,10 @@ export const TRIAL_COMMERCIAL_CONTACT_NOTICE = Object.freeze({
 
 /** Opt-out box under the trial acceptance checkbox: not pre-ticked; state is recorded with the acceptance. */
 export const TRIAL_MARKETING_OPT_OUT_LABEL = Object.freeze({
-  fr: "Je ne souhaite pas recevoir d'informations commerciales",
-  en: "I do not wish to receive marketing information",
+  fr: "Je ne souhaite pas recevoir d'informations commerciales de XVcache, ni par e-mail ni par téléphone.",
+  en: "I do not wish to receive marketing communications from XVcache, by email or by telephone.",
 });
 
 export const COMMERCIAL_UNSUBSCRIBE_PATH = "/unsubscribe";
+
+assertTrialLiveAllowed(TRIAL_LIVE);

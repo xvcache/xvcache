@@ -201,6 +201,8 @@ test("marketing opt-out box is not pre-ticked; checked and unchecked states are 
     const visible = unescHtml(html);
     assert.equal(visible.includes(TRIAL_MARKETING_OPT_OUT_LABEL.fr), true);
     assert.equal(visible.includes(TRIAL_COMMERCIAL_CONTACT_NOTICE.fr), true);
+    assert.match(html, /https:\/\/xvcache\.com\/fr\/confidentialite\//);
+    assert.match(html, /Politique de confidentialité/);
   } finally {
     await httpSrv.close();
   }
@@ -270,7 +272,7 @@ test("retention constants: 6 months (trial data), 5 years (acceptance proof), 3 
 
   const start = new Date("2026-11-29T12:00:00.000Z");
   let now = start;
-  const { store, delivery, email } = await makeTrialDelivery("retention", {
+  const { store, delivery, email, dir } = await makeTrialDelivery("retention", {
     now: () => now,
     trial_end: Math.floor(start.getTime() / 1000),
     email: "keep@cabinet.example",
@@ -297,6 +299,15 @@ test("retention constants: 6 months (trial data), 5 years (acceptance proof), 3 
   assert.equal(mid.purged_trial_data, 1);
   assert.equal(mid.purged_acceptance, 0);
   assert.equal(mid.purged_prospecting, 0);
+  const midData = JSON.parse(await fs.readFile(path.join(dir, "subscriptions.json"), "utf8"));
+  const midDeliv = midData.key_deliveries[0];
+  assert.equal(midDeliv.email, "", "operational delivery email purged at 6 months");
+  assert.equal(midDeliv.trial_terms_acceptance.email, "keep@cabinet.example", "acceptance proof keeps the email");
+  assert.equal(midDeliv.trial_terms_acceptance.phone, undefined, "phone leaves the trial data at 6 months");
+  const midProspects = await store.listProspecting();
+  assert.equal(midProspects.length, 1);
+  assert.equal(midProspects[0].phone, "0612345678", "phone stays on the prospecting record when there is no opposition");
+  assert.ok(midProspects[0].last_inbound_contact_at);
 
   const after3 = addCalendarYears(start, 3);
   const late = await store.purgeExpiredPersonalData(after3);
@@ -318,15 +329,31 @@ test("the local site build no longer contains the « Je veux tester » form", as
     assert.doesNotMatch(html, /<form\b/i);
     assert.doesNotMatch(html, /tryform\.js/);
   }
-  assert.equal(unescHtml(tryFr).includes("L'essai se lance depuis votre assistant IA connecté au serveur hébergé XVcache"), true);
-  assert.equal(unescHtml(tryEn).includes("Start the trial from your AI assistant connected to the XVcache hosted server"), true);
+  const frText = unescHtml(tryFr);
+  const enText = unescHtml(tryEn);
+  assert.equal(frText.includes("Essai gratuit de 14 jours (pas encore ouvert)"), true);
+  assert.equal(enText.includes("14-day free trial (not open yet)"), true);
+  assert.equal(frText.includes("À son ouverture, l'essai se lancera depuis votre assistant IA connecté au serveur hébergé XVcache"), true);
+  assert.equal(enText.includes("Once it opens, you will start the trial from your AI assistant connected to the XVcache hosted server"), true);
   await assert.rejects(fs.access(path.join(site, "try", "thanks", "index.html")));
   await assert.rejects(fs.access(path.join(site, "fr", "tester", "merci", "index.html")));
   await assert.rejects(fs.access(path.join(site, "assets", "tryform.js")));
   const privacyFr = await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8");
   assert.match(privacyFr, /Essai gratuit/);
   assert.doesNotMatch(privacyFr, /Formulaire de demande de démonstration/);
-  assert.match(privacyFr, /3 ans après le dernier contact/);
+  assert.doesNotMatch(privacyFr, /À VALIDER/);
+  assert.match(privacyFr, /3 ans après votre dernier contact avec nous/);
   assert.match(privacyFr, /Nous pouvons vous contacter par e-mail ou par téléphone pendant et après l'essai/);
+  assert.match(privacyFr, /liste d'opposition/);
+  assert.match(privacyFr, /OVH SAS/);
+  assert.match(privacyFr, /Cloudflare Email Sending/);
+  assert.match(privacyFr, /gestion technique des essais/);
+  assert.match(privacyFr, /art\. B11 des CGV/);
+  assert.match(privacyFr, /adhésion de ces sociétés au Data Privacy Framework/);
+  assert.match(privacyFr, /art\. 14 du RGPD/);
   assert.match(privacyFr, /contact@xvcache\.com/);
+  const privacyEn = await fs.readFile(path.join(site, "privacy", "index.html"), "utf8");
+  assert.match(privacyEn, /objection list/);
+  assert.match(privacyEn, /Art\. 14 GDPR/);
+  assert.match(privacyEn, /participation in the EU-US Data Privacy Framework/);
 });

@@ -11,13 +11,13 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, preSale, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, type HostedUnqualifiedReason, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, type CheckoutDoneState } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, preSale, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, type HostedUnqualifiedReason, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, COMMERCIAL_UNSUBSCRIBE_PATH, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
 import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, announceOperatorActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
-import { KEY_PAGE_PREFIX, handleKeyPage, type KeyDeliveryService } from "./key-delivery.js";
+import { KEY_PAGE_PREFIX, handleKeyPage, handleUnsubscribePage, type KeyDeliveryService } from "./key-delivery.js";
 
 /**
  * Remote (hosted) XVcache MCP server — L3, écarts 6, 8, 9.
@@ -68,6 +68,8 @@ export type RemoteOptions = {
    * delays per action, see PREVENTIVE_RETRY). Default 15 s; 0 = no timer (tests call retryPreventiveActions).
    */
   preventiveRetryIntervalMs?: number;
+  /** G3: how often purgeExpiredPersonalData (and expired terms-holds) run. Default 24 h; 0 = no timer (tests). */
+  purgeIntervalMs?: number;
   /** Offre aux bots (29/11): stable public subscription page (default SUBSCRIPTION_PAGE_URL = null → steps only). Never a Stripe link. */
   subscriptionUrl?: string | null;
 };
@@ -659,6 +661,10 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           await handleKeyPage(req, res, url.pathname.slice(KEY_PAGE_PREFIX.length), opts.store, `${baseUrl}/mcp`);
           return;
         }
+        if (url.pathname === COMMERCIAL_UNSUBSCRIBE_PATH) {
+          await handleUnsubscribePage(req, res, opts.store, url);
+          return;
+        }
         if (req.method === "GET" && (url.pathname === "/checkout/done" || url.pathname === "/checkout/cancel")) {
           // Recette phase 3: Stripe's success / cancel return pages. Nothing from the query string is used or echoed.
           // Oracle phase 3 (point 4): /checkout/done shows the state known from the webhooks already received (no Stripe read).
@@ -739,7 +745,14 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     }, Math.max(retryEvery, 60_000))
     : undefined;
   guardTimer?.unref?.();
-  return { handler, resumeTrials, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); if (guardTimer) clearInterval(guardTimer); opts.witness.close(); } };
+  const purgeEvery = opts.purgeIntervalMs ?? 24 * 3600_000;
+  const runPurge = () => {
+    void opts.store.purgeExpiredPersonalData()
+      .catch((e) => process.stderr.write(`xvcache-billing personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));
+  };
+  const purgeTimer = purgeEvery > 0 ? setInterval(runPurge, purgeEvery) : undefined;
+  purgeTimer?.unref?.();
+  return { handler, resumeTrials, setBaseUrl: (u: string) => { baseUrl = u.replace(/\/$/, ""); }, close: () => { if (retryTimer) clearInterval(retryTimer); if (guardTimer) clearInterval(guardTimer); if (purgeTimer) clearInterval(purgeTimer); opts.witness.close(); } };
 }
 
 /** Start the remote server on host:port (port 0 = any free port). */

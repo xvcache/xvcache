@@ -14,15 +14,22 @@ export type MarketingOppositionRecord = {
   source: MarketingOppositionSource;
 };
 
+/** Distinct prospecting record (G4): created only if there is no opposition; kept 3 years after last inbound contact. */
 export type ProspectingRecord = {
   email_hash: string;
-  last_contact_at: string;
+  email?: string;
+  organisation?: string;
+  phone?: string;
+  lang?: string;
+  last_inbound_contact_at: string;
   created_at: string;
+  /** @deprecated older store files; treated as last_inbound_contact_at when the new field is missing. */
+  last_contact_at?: string;
 };
 
 export function unsubscribeUrl(publicBaseUrl: string, token: string): string {
   const base = publicBaseUrl.replace(/\/+$/, "");
-  return `${base}${COMMERCIAL_UNSUBSCRIBE_PATH}?t=${encodeURIComponent(token)}`;
+  return `${base}${COMMERCIAL_UNSUBSCRIBE_PATH}?token=${encodeURIComponent(token)}`;
 }
 
 export type CommercialEmailDraft = { subject: string; text: string; html: string; unsubscribe_url: string };
@@ -54,13 +61,13 @@ export type CommercialSendResult =
 
 export type CommercialEmailGate = {
   isMarketingOpposed(email: string): Promise<boolean>;
-  recordProspectingContact?(email: string, at?: Date): Promise<void>;
 };
 
 /**
  * Simulate sending a commercial email. Never talks to a mailer.
  * People who opted out or are on the opposition list are skipped.
  * A missing unsubscribe link is a hard refusal (the message is not "sent" even in simulation).
+ * G5: our own outbound sends must not update last_inbound_contact_at.
  */
 export async function simulateSendCommercialEmail(
   gate: CommercialEmailGate,
@@ -71,7 +78,6 @@ export async function simulateSendCommercialEmail(
   }
   const built = buildCommercialEmail(o);
   if (!built.ok) return { sent: false, reason: built.reason, simulated: true };
-  await gate.recordProspectingContact?.(o.to);
   return { sent: true, simulated: true, message: built.message };
 }
 

@@ -154,6 +154,7 @@ const srv = await startRemoteServer({
   // Arbitrages (a)-(c), Julien 24/11 14h02: no StripeServerApi is wired in V1 (restricted key = design only, no key created).
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
+void store.purgeExpiredPersonalData().catch((e) => process.stderr.write(`xvcache-remote: personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));
 process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? "on" : "off"})\n`);
 if (ledger) void ledger.status().then((v) => process.stderr.write(`xvcache-remote: TSA tokens consumed ${v.consumed_total}; remaining ${v.remaining ?? "unknown (set XVCACHE_TSA_TOKEN_STOCK)"}; alert below ${v.alert_below}\n`));
 const stop = () => { void srv.close().then(() => process.exit(0)); };

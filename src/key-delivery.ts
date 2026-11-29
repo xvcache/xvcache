@@ -1,7 +1,6 @@
 import type http from "node:http";
-import type { PendingKeyDelivery, SubscriptionStore } from "./subscriptions.js";
-import { TRIAL_TERMS_ACCEPTANCE_MESSAGE, TERMS_VERSION, TRIAL_COMMERCIAL_CONTACT_NOTICE, TRIAL_MARKETING_OPT_OUT_LABEL } from "./v1-rules.js";
-import type { DeliveryState } from "./subscriptions.js";
+import type { PendingKeyDelivery, DeliveryState, SubscriptionStore } from "./subscriptions.js";
+import { TRIAL_TERMS_ACCEPTANCE_MESSAGE, TERMS_VERSION, TRIAL_COMMERCIAL_CONTACT_NOTICE, TRIAL_MARKETING_OPT_OUT_LABEL, privacyPageUrl, COMMERCIAL_UNSUBSCRIBE_PATH, XVCACHE_CONTACT_EMAIL } from "./v1-rules.js";
 
 /**
  * 0.3.0 — delivery of the API key after payment, by email, through Cloudflare Email Sending (REST API).
@@ -272,7 +271,7 @@ function trialTermsForm(token: string, lang: string, until: string, errState?: E
     + `<p><label style="display:block;margin:12px 0">${esc(fr ? "Téléphone (facultatif)" : "Telephone (optional)")}<br>`
     + `<input type="tel" name="phone" maxlength="32" value="${phoneVal}" autocomplete="tel"></label></p>`
     + `<p><label style="display:block;margin:12px 0"><input type="checkbox" name="accept_trial_terms" value="1"> ${checkboxLabelHtml(label)}</label></p>`
-    + `<p style="margin:12px 0"><small>${esc(notice)}</small></p>`
+    + `<p style="margin:12px 0"><small>${esc(notice)} <a href="${esc(privacyPageUrl(fr ? "fr" : "en"))}">${esc(fr ? "Politique de confidentialité" : "Privacy policy")}</a></small></p>`
     + `<p><label style="display:block;margin:12px 0"><input type="checkbox" name="marketing_opt_out" value="1"> ${esc(optOut)}</label></p>`
     + `<button type="submit">${esc(fr ? "Afficher ma clé maintenant" : "Show my key now")}</button></form>`;
 }
@@ -341,4 +340,33 @@ export async function keyEmailStartupDiagnostic(store: SubscriptionStore, o: { c
         + "3) for each expired link or key without a link: xvcache-remote --reissue-key <k_…> (new key, old one revoked, link queued), then check --billing-actions. See docs/STRIPE-V1-PRODUCTION.md (key email recovery).",
     ],
   };
+}
+
+/** G6: GET shows a confirmation page (mail scanners must not unsubscribe anyone); POST records the objection. */
+export async function handleUnsubscribePage(req: http.IncomingMessage, res: http.ServerResponse, store: SubscriptionStore, url: URL): Promise<void> {
+  const token = (url.searchParams.get("token") ?? url.searchParams.get("t") ?? "").trim();
+  const verified = token ? await store.verifyUnsubscribeToken(token) : { ok: false as const };
+  const langParam = url.searchParams.get("lang");
+  const lang = langParam === "fr" || langParam === "en" ? langParam : (verified.ok ? verified.lang : "fr");
+  const fr = lang === "fr";
+  const invalid = () => send(res, 400, page(lang, fr ? "Lien de désinscription invalide" : "Invalid unsubscribe link",
+    `<p>${esc(fr ? `Ce lien de désinscription est invalide. Si vous souhaitez ne plus recevoir d'informations commerciales de XVcache, écrivez à ${XVCACHE_CONTACT_EMAIL}.` : `This unsubscribe link is invalid. If you no longer wish to receive marketing communications from XVcache, write to ${XVCACHE_CONTACT_EMAIL}.`)}</p>`));
+  if (!verified.ok) { invalid(); return; }
+  if (req.method === "GET" || req.method === "HEAD") {
+    send(res, 200, page(lang, fr ? "Confirmer la désinscription" : "Confirm unsubscribe",
+      `<p>${esc(fr ? "Confirmez-vous ne plus vouloir recevoir d'informations commerciales de XVcache ?" : "Do you confirm that you no longer wish to receive marketing communications from XVcache?")}</p>`
+      + `<form method="post" action="${COMMERCIAL_UNSUBSCRIBE_PATH}?token=${encodeURIComponent(token)}">`
+      + `<button type="submit">${esc(fr ? "Confirmer la désinscription" : "Confirm unsubscribe")}</button></form>`));
+    return;
+  }
+  if (req.method === "POST") {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const r = await store.consumeUnsubscribeToken(token);
+    if (!r.ok) { invalid(); return; }
+    send(res, 200, page(lang, fr ? "Désinscription confirmée" : "Unsubscribe confirmed",
+      `<p>${esc(fr ? "Votre demande a été prise en compte. Vous ne recevrez plus d'informations commerciales de XVcache. Nous conservons une empreinte de votre adresse e-mail dans une liste d'opposition, uniquement pour respecter ce choix." : "Your request has been recorded. You will no longer receive marketing communications from XVcache. We keep a hash of your email address on an objection list, solely to respect that choice.")}</p>`));
+    return;
+  }
+  res.writeHead(405, { Allow: "GET, POST" }).end();
 }

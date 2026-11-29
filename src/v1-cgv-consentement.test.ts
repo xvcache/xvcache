@@ -23,6 +23,7 @@ import {
   CHECKOUT_CONSENT, CHECKOUT_TERMS_ACCEPTANCE_MESSAGE, checkoutTermsAcceptanceMessage,
   TERMS_ACCEPTANCE_REQUIRED, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS,
   OPERATOR_ACTION_DEADLINE_HOURS, TRIAL_LIVE, TRIAL_TERMS_ACCEPTANCE_ENABLED, TRIAL_TERMS_ACCEPTANCE_MESSAGE,
+  addBusinessDaysParis,
 } from "./v1-rules.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -366,4 +367,46 @@ test("C4 : TRIAL_LIVE reste false tant qu'aucune acceptation des CGV n'est enreg
   assert.doesNotMatch(src, /TRIAL_TERMS_ACCEPTANCE_MESSAGE/);
   assert.equal(TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS, 2);
   assert.ok(TERMS_NOT_ACCEPTED_OPTIONS.includes("stop_future_charges"));
+});
+
+
+function expiredSession(m: Mock, i: number) {
+  const e = clone(P3.p3_f0_checkout_server_launch);
+  delete e._provenance;
+  e.id = `evt_exp_cgv${++seq}`;
+  e.type = "checkout.session.expired";
+  e.created = Math.floor(Date.now() / 1000) + seq;
+  const { p, s } = m.sessions[i];
+  const o = e.data.object;
+  o.id = s.id;
+  o.client_reference_id = p.client_reference_id;
+  o.subscription = null;
+  o.payment_status = "unpaid";
+  o.status = "expired";
+  return e;
+}
+
+test("G7 : checkout_terminal ne libère pas la place pendant les 2 jours ouvrés ; ensuite la place peut être libérée", async () => {
+  const x = await setup("g7-terms-hold");
+  try {
+    const r = await upgrade(x.srv.url, "launch");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const sub = `sub_cgv_g7_${seq}`;
+    const res = await post(x.hook, completed(x.m, 0, sub, { terms_of_service: null }));
+    assert.equal(res.json.reason, "terms_not_accepted");
+    assert.equal((await x.store.launchSeats()).reserved, 1);
+
+    const terminal = await post(x.hook, expiredSession(x.m, 0));
+    assert.equal(terminal.status, 200, JSON.stringify(terminal.json));
+    assert.equal((await x.store.launchSeats()).reserved, 1, "la place reste retenue malgré checkout.session.expired");
+
+    const now = x.store.currentTime();
+    const stillHeld = await x.store.releaseExpiredTermsHolds(addBusinessDaysParis(now, 1));
+    assert.equal(stillHeld.released, 0);
+    assert.equal((await x.store.launchSeats()).reserved, 1);
+
+    const after = await x.store.releaseExpiredTermsHolds(addBusinessDaysParis(now, 2));
+    assert.equal(after.released, 1);
+    assert.equal((await x.store.launchSeats()).reserved, 0);
+  } finally { await x.srv.close(); }
 });
