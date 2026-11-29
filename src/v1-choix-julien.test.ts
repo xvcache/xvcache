@@ -138,7 +138,7 @@ async function tool(url: string, name: string, args: Record<string, unknown>, ap
 }
 /** The only way a key leaves the server: the one-time page behind the emailed link. */
 async function reveal(store: SubscriptionStore, d: PendingKeyDelivery): Promise<string> {
-  const r = await store.revealDeliveredKey(d.token);
+  const r = await store.revealDeliveredKey(d.token, { acceptTrialTerms: true, organisation: "Test Organisation" });
   assert.ok(r.ok, JSON.stringify(r));
   return r.api_key;
 }
@@ -176,11 +176,11 @@ test("D3: after payment, NO tool returns the raw key (get_subscription included)
       }
     } finally { await c.close(); }
     // One-time and time-limited.
-    assert.equal((await x.store.revealDeliveredKey(x.deliveries[0].token)).ok, false);
+    assert.equal((await x.store.revealDeliveredKey(x.deliveries[0].token, { acceptTrialTerms: true, organisation: "Test Organisation" })).ok, false);
     const p2 = await pairing(x.store, "essentiel");
     await post(x.hook, real("trial_card_checkout", (e) => { const o = e.data.object; o.client_reference_id = p2.ref; o.subscription = "sub_d3_ess"; o.metadata = { price_id: PRICE_ESS, plan_id: "essentiel" }; o.amount_subtotal = 2900; o.amount_total = 2900; }));
     now += 24 * 3600e3 + 1000;
-    const late = await x.store.revealDeliveredKey(x.deliveries[1].token);
+    const late = await x.store.revealDeliveredKey(x.deliveries[1].token, { acceptTrialTerms: true, organisation: "Test Organisation" });
     assert.equal(late.ok, false);
     assert.equal((late as { state: string }).state, "expired");
   } finally { await x.srv.close(); }

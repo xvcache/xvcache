@@ -113,7 +113,7 @@ test("webhook end to end: request_upgrade → checkout.session.completed → get
     assert.equal(view.api_key, null, "never returned to the AI");
     assert.equal(view.default_lang, "fr");
     assert.equal(new Set(deliveries.map((d) => d.token)).size, 1, "one link even after the Stripe retry (the retry only re-queues the same unsent link)");
-    const revealed = await store.revealDeliveredKey(deliveries[0].token);
+    const revealed = await store.revealDeliveredKey(deliveries[0].token, { acceptTrialTerms: true, organisation: "Test Organisation" });
     assert.ok(revealed.ok);
     const sub = { api_key: revealed.ok ? revealed.api_key : "" };
     assert.equal((await store.authenticate(sub.api_key))!.stripe_customer, "cus_1");

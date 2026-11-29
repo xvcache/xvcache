@@ -42,6 +42,8 @@ export type RemoteOptions = {
   stripeWebhookSecret?: string;
   /** L4: true when the checkout is a Stripe TEST payment link (request_upgrade then says test_mode: true). */
   billingTestMode?: boolean;
+  /** Tests only: allow request_upgrade(trial=true) while the public TRIAL_LIVE flag stays false. */
+  trialLive?: boolean;
   billingLog?: WebhookLog;
   /** 0.3.0: email delivery of a one-time link to the key after payment (off unless given). */
   keyDelivery?: KeyDeliveryService;
@@ -438,6 +440,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       const r = await requestUpgradeFlow(input, {
         billing: opts.billing,
         allowTestCheckout: opts.billingTestMode === true,
+        trialLive: opts.trialLive,
         launchSeats: () => opts.store.launchSeats(),
         ...(isServerBilling(opts.billing) ? { createTrial: (pairing_code: string, email: string) => createTrialNow(pairing_code, email) } : {}),
         pairingCode: async () => {

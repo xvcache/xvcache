@@ -152,15 +152,19 @@ export const TERMS_NOT_ACCEPTED_OPTIONS = Object.freeze([
   "refund_and_cancel_by_hand_if_customer_does_not_accept",
 ] as const);
 /**
- * Checkbox copy for the 14-day trial (Sophie, relecture lot CGV c41de37, C4). NOT wired: createTrial has no acceptance
- * field; TRIAL_LIVE stays false until the checkbox is collected. B5 bis.1 will be rewritten by Sophie (self-service
- * trial stays; do not invent that article here). TRIAL_TERMS_ACCEPTANCE_ENABLED must remain false.
+ * Checkbox copy for the 14-day trial, shown on the key-link page before the key is displayed (Sophie, A-11,
+ * 29/11/2026-cgv-essai-libre-service.md). Replaces the earlier C4 wording (adds "one trial per organisation").
+ * createTrial still has no acceptance field; TRIAL_LIVE stays false. Acceptance (CGV point 7) is enforced on the key-link page,
+ * with the company name, optional phone and marketing opt-out recorded together. Site CGV B5 bis.1 was updated locally (29/11/2026).
+ * The reveal of a trial key requires this acceptance (date, time, TERMS_VERSION, email, company name) to be recorded.
  */
-export const TRIAL_TERMS_ACCEPTANCE_ENABLED = false;
+export const TRIAL_TERMS_ACCEPTANCE_ENABLED = false; // not collected at createTrial; enforced on the key-link page
 export const TRIAL_TERMS_ACCEPTANCE_MESSAGE = Object.freeze({
-  fr: "J'agis pour les besoins de mon activité professionnelle et j'accepte les [conditions d'utilisation](https://xvcache.com/fr/conditions-utilisation/#cgu) de XVcache et l'article B5 bis des CGV (essai gratuit de 14 jours).",
-  en: "I am acting for my business and I accept the XVcache [Terms of Use](https://xvcache.com/terms/#terms-of-use) and Article B5 bis of the Terms of Sale (14-day free trial).",
+  fr: "J'agis pour les besoins de mon activité professionnelle, mon organisation n'a pas déjà bénéficié d'un essai XVcache, et j'accepte les [conditions d'utilisation et de vente](https://xvcache.com/fr/conditions-utilisation/) de XVcache, dont l'article B5 bis (essai gratuit de 14 jours, sans carte, sans passage automatique au payant).",
+  en: "I am acting for my business, my organisation has not already had an XVcache trial, and I accept the XVcache [Terms of Use and Terms of Sale](https://xvcache.com/terms/), including Article B5 bis (14-day free trial, no card, no automatic switch to a paid plan).",
 });
+/** Identifier stored with a trial Terms acceptance. Null until the Terms are published (G2). */
+export const TERMS_VERSION: string | null = null;
 /**
  * Arbitrages (b), (d) and recette point 3: a key is minted ONLY for a Checkout Session the server created (registered in
  * the store). Historic Payment Links, a fixed customer portal, an unknown client_reference_id: refused, no key; money
@@ -773,6 +777,20 @@ export function consentPrompt(lang: string | undefined, price: ConsentPrice, lin
     .replace("{terms_link}", terms ? ` (${terms})` : "")
     .replace("{privacy_link}", privacy ? ` (${privacy})` : "");
 }
+/**
+ * G-E2 (Sophie, 29/11/2026-cgv-essai-libre-service.md): question for request_upgrade(trial=true), no price.
+ * Used only when the trial is live (TRIAL_LIVE or a test override).
+ */
+export const TRIAL_CONSENT_PROMPT_TEXTS = Object.freeze({
+  fr: "Voulez-vous démarrer un essai gratuit de 14 jours de XVcache Coffre horodaté, offre Essentiel, édité par RENO'LINE SARL et réservé aux professionnels ? Aucune carte n'est demandée et l'essai s'arrête seul au bout de 14 jours, sans aucun prélèvement. Un seul essai par organisation. Votre clé vous sera envoyée par e-mail ; avant de l'afficher, vous confirmerez agir pour votre activité professionnelle et accepterez les conditions (CGV, article B5 bis){terms_link}. (oui / non)",
+  en: "Do you want to start a 14-day free trial of XVcache Coffre horodaté, Essentiel plan, published by RENO'LINE SARL and reserved for professionals? No card is required and the trial ends by itself after 14 days, with no charge at all. One trial per organisation. Your key will be sent by email; before it is shown, you will confirm that you are acting for your business and accept the terms (Terms of Sale, Article B5 bis){terms_link}. (yes / no)",
+});
+export function trialConsentPrompt(lang: string | undefined, links: { terms?: string | null } = {}): string {
+  const fr = isFr(lang);
+  const terms = links.terms === undefined ? TERMS_URL : links.terms;
+  return (fr ? TRIAL_CONSENT_PROMPT_TEXTS.fr : TRIAL_CONSENT_PROMPT_TEXTS.en)
+    .replace("{terms_link}", terms ? ` (${terms})` : "");
+}
 /** request_upgrade: the price the human said yes to is not the one Stripe would bill now (seats re-read). Sophie 29/11 v2 (b). */
 export const PRICE_CHANGED_TEXTS = Object.freeze({
   fr: "Le prix a changé depuis votre accord : la dernière place au prix de lancement vient d'être prise (ou s'est libérée). Rien n'a été prélevé. Pour continuer, une nouvelle confirmation au prix de {price} est nécessaire.",
@@ -832,3 +850,49 @@ export const SERVER_INSTRUCTIONS: Readonly<Record<OfferServer, string>> = Object
     `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and non-qualified proofs under eIDAS (FreeTSA timestamp). A local proof is qualified only if your own account with a qualified provider is configured and the token proves it; XVcache does not provide that account. Paid version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan, professionals only, proof based on a qualified eIDAS timestamp, once a day (one shared Merkle root; the presumed date, unless proven otherwise, is that of this token; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
   ].join("\n\n"),
 });
+
+/** Public contact address already printed on the local privacy policy and legal notice. */
+export const XVCACHE_CONTACT_EMAIL = "contact@xvcache.com";
+
+/** 6 months after the trial ends: operational trial data (not the acceptance proof). */
+export const TRIAL_DATA_RETENTION_MONTHS = 6;
+/** 5 years: proof of Terms acceptance (company name, email, date, Terms version). */
+export const TRIAL_TERMS_ACCEPTANCE_RETENTION_YEARS = 5;
+/** 3 years after the last contact: prospecting data. */
+export const PROSPECTING_DATA_RETENTION_YEARS = 3;
+
+export function addCalendarMonths(from: Date, months: number): Date {
+  const d = new Date(from.getTime());
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d;
+}
+export function addCalendarYears(from: Date, years: number): Date {
+  const d = new Date(from.getTime());
+  d.setUTCFullYear(d.getUTCFullYear() + years);
+  return d;
+}
+
+/**
+ * Optional phone on the trial key-link page: empty is valid; a filled value must look like a phone number.
+ * Format only (digits, spaces, dots, dashes, parentheses, optional leading +); 8 to 15 digits.
+ */
+export function isOptionalPhoneValid(phone: string | null | undefined): boolean {
+  const t = (phone ?? "").trim();
+  if (!t) return true;
+  const digits = t.replace(/\D/g, "");
+  return digits.length >= 8 && digits.length <= 15 && /^[+]?[\d][\d\s().\/-]*$/.test(t);
+}
+
+/** Julien 29/11/2026: same sentence as the privacy "Essai gratuit" row, shown in one line under the trial checkbox. */
+export const TRIAL_COMMERCIAL_CONTACT_NOTICE = Object.freeze({
+  fr: "Nous pouvons vous contacter par e-mail ou par téléphone pendant et après l'essai, pour le suivi et pour vous présenter nos offres, sur le fondement de notre intérêt légitime (art. 6.1.f RGPD). Vous pouvez vous y opposer à tout moment, sans frais, par le lien de désinscription présent dans chaque e-mail ou en écrivant à contact@xvcache.com.",
+  en: "We may contact you by email or telephone during and after the trial, for follow-up and to present our offers, on the basis of our legitimate interest (Art. 6(1)(f) GDPR). You may object at any time, free of charge, via the unsubscribe link in each email or by writing to contact@xvcache.com.",
+});
+
+/** Opt-out box under the trial acceptance checkbox: not pre-ticked; state is recorded with the acceptance. */
+export const TRIAL_MARKETING_OPT_OUT_LABEL = Object.freeze({
+  fr: "Je ne souhaite pas recevoir d'informations commerciales",
+  en: "I do not wish to receive marketing information",
+});
+
+export const COMMERCIAL_UNSUBSCRIBE_PATH = "/unsubscribe";

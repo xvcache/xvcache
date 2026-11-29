@@ -167,7 +167,7 @@ async function setup(name: string, answer: (method: string, path: string) => { s
   const api: StripeServerApi = stripeHttpServerApi({ key: RK }, { fetch: http.f, baseUrl: "https://stripe.invalid" });
   const billing = serverCheckoutBilling({ api, store, priceTable: TABLE, publicBaseUrl: "https://mcp.example.invalid", onOperatorAlert: (m) => alerts.push(m) });
   const srv = await startRemoteServer({
-    store, witness, dataDir, port: 0, billing, stripeWebhookSecret: SECRET, billingTestMode: true, billingLog: (l) => logs.push(l),
+    store, witness, dataDir, port: 0, billing, stripeWebhookSecret: SECRET, billingTestMode: true, trialLive: true, billingLog: (l) => logs.push(l),
     stripePriceTable: TABLE, onOperatorAlert: (m) => alerts.push(m), keyDelivery, stripeServerApi: api, preventiveRetryIntervalMs: 0,
   });
   await srv.startup;

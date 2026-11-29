@@ -106,7 +106,7 @@ async function setup(name: string, o: SetupOpts = {}) {
     fetchLineItems: o.fetchLineItems, billingActions: o.billingActions, billingActionsAutomatic: o.billingActionsAutomatic, keyDelivery,
   });
   /** Key of the n-th minted subscription, read through its one-time email link (the only delivery channel). */
-  const keyOf = async (n = deliveries.length - 1) => { const r = await store.revealDeliveredKey(deliveries[n].token); assert.ok(r.ok, JSON.stringify(r)); return r.api_key; };
+  const keyOf = async (n = deliveries.length - 1) => { const r = await store.revealDeliveredKey(deliveries[n].token, { acceptTrialTerms: true, organisation: "Test Organisation" }); assert.ok(r.ok, JSON.stringify(r)); return r.api_key; };
   return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), logs, alerts, dataDir, deliveries, keyOf };
 }
 async function pairing(store: SubscriptionStore, plan_id: string) {

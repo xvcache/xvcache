@@ -2,7 +2,9 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_ACCEPTANCE_REQUIRED, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_ACCEPTANCE_REQUIRED, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, TERMS_VERSION, isOptionalPhoneValid, addCalendarMonths, addCalendarYears, TRIAL_DATA_RETENTION_MONTHS, TRIAL_TERMS_ACCEPTANCE_RETENTION_YEARS, PROSPECTING_DATA_RETENTION_YEARS, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import type { MarketingOppositionRecord, MarketingOppositionSource, ProspectingRecord } from "./commercial-email.js";
+export type { MarketingOppositionRecord, ProspectingRecord } from "./commercial-email.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -90,6 +92,7 @@ export type OperatorLogLine = { at: string; action: "create_trial_key" | "revoke
  * link token (AES-256-GCM), so neither the store file alone nor the email ever reveals the key.
  * The ciphertext is erased as soon as the key is revealed, or when the link expires.
  */
+export type TrialTermsAcceptance = { at: string; terms_version: string | null; email: string; organisation: string; phone?: string; marketing_opt_out: boolean };
 export type KeyDeliveryRecord = {
   token_hash: string;
   key_hash: string;
@@ -97,6 +100,12 @@ export type KeyDeliveryRecord = {
   lang: string;
   created_at: string;
   expires_at: string;
+  /** Trial key: the one-time page must record Terms acceptance before revealing the key (G-E1). */
+  trial?: boolean;
+  trial_end?: string;
+  trial_terms_acceptance?: TrialTermsAcceptance;
+  /** Set once operational trial data (e.g. optional phone) was purged after 6 months. */
+  trial_data_purged_at?: string;
   sent_at?: string;
   send_error?: string;
   revealed_at?: string;
@@ -110,9 +119,9 @@ export type KeyDeliveryRecord = {
 };
 
 /** Returned once by applyBillingEvent to the webhook, which emails the link. Never persisted in clear. */
-export type PendingKeyDelivery = { token: string; token_hash: string; email: string; lang: string; expires_at: string };
+export type PendingKeyDelivery = { token: string; token_hash: string; email: string; lang: string; expires_at: string; trial?: boolean; trial_end?: string };
 
-export type DeliveryState = "valid" | "revealed" | "expired" | "unknown";
+export type DeliveryState = "valid" | "revealed" | "expired" | "unknown" | "terms_not_accepted" | "organisation_required" | "phone_invalid";
 
 /** "c***@exemple.fr": enough for the human to recognise the address, not to disclose it. */
 export function maskEmail(e: string): string {
@@ -343,6 +352,10 @@ type StoreFile = {
   server_sessions?: Record<string, ServerSessionRecord>;
   /** Julien 16h23: trial creations through the API (intent + Idempotency-Key persisted BEFORE the Stripe call). */
   trial_creations?: Record<string, TrialCreationRecord>;
+  /** Emails that must not receive commercial messages (opt-out box, unsubscribe link, or list). */
+  marketing_opposition?: MarketingOppositionRecord[];
+  /** Prospecting contacts: kept 3 years after the last contact, then purged. */
+  prospecting?: ProspectingRecord[];
 };
 
 export type LaunchReservation = {
@@ -477,6 +490,39 @@ export type SubscriptionView = {
 /** Correctifs rk_test: stable hash of a normalized email (to find the same person's Stripe customer; the email is not kept). */
 export function trialEmailHash(email: string): string {
   return hashSecret("trial-email:" + email.trim().toLowerCase());
+}
+
+export function contactEmailHash(email: string): string {
+  return hashSecret("contact-email:" + email.trim().toLowerCase());
+}
+
+function buildTrialTermsAcceptance(d: KeyDeliveryRecord, o: { terms_version?: string | null; organisation: string; phone?: string; marketing_opt_out?: boolean }, at: string): TrialTermsAcceptance {
+  const acc: TrialTermsAcceptance = {
+    at,
+    terms_version: o.terms_version !== undefined ? o.terms_version : TERMS_VERSION,
+    email: d.email,
+    organisation: o.organisation.trim(),
+    marketing_opt_out: o.marketing_opt_out === true,
+  };
+  const phone = (o.phone ?? "").trim();
+  if (phone) acc.phone = phone;
+  return acc;
+}
+
+function rememberMarketingChoice(data: StoreFile, email: string, acc: TrialTermsAcceptance, at: string): void {
+  const email_hash = contactEmailHash(email);
+  if (acc.marketing_opt_out) {
+    data.marketing_opposition ??= [];
+    if (!data.marketing_opposition.some((x) => x.email_hash === email_hash)) {
+      data.marketing_opposition.push({ email_hash, at, source: "checkbox" });
+    }
+    data.prospecting = (data.prospecting ?? []).filter((x) => x.email_hash !== email_hash);
+    return;
+  }
+  data.prospecting ??= [];
+  const row = data.prospecting.find((x) => x.email_hash === email_hash);
+  if (row) row.last_contact_at = at;
+  else data.prospecting.push({ email_hash, last_contact_at: at, created_at: at });
 }
 
 export class SubscriptionStore {
@@ -1037,14 +1083,18 @@ export class SubscriptionStore {
     const expires_at = new Date(created.getTime() + (this.o.keyDeliveryTtlMs ?? KEY_DELIVERY_TTL_MS)).toISOString();
     data.key_deliveries ??= [];
     data.key_deliveries = data.key_deliveries.filter((d) => Date.parse(d.expires_at) > created.getTime() - DELIVERY_KEEP_MS);
+    const sub = data.subscriptions.find((x) => x.key_hash === key_hash);
+    const trial = sub?.status === "trialing" || sub?.stripe_trial === true;
+    const trial_end = sub?.trial_end_at ?? sub?.expires_at;
     data.key_deliveries.push({
       token_hash, key_hash, email, lang,
       created_at: created.toISOString(), expires_at,
       enc: sealKey(api_key, token, token_hash),
       token_wrap: sealWith(wrap, token, token_hash),
       ...(event_id ? { event_id } : {}),
+      ...(trial ? { trial: true, ...(trial_end ? { trial_end } : {}) } : {}),
     });
-    return { token, token_hash, email, lang, expires_at };
+    return { token, token_hash, email, lang, expires_at, ...(trial ? { trial: true as const, ...(trial_end ? { trial_end } : {}) } : {}) };
   }
 
   private unwrapDelivery(d: KeyDeliveryRecord, wrap: Buffer | null): PendingKeyDelivery | undefined {
@@ -1053,7 +1103,7 @@ export class SubscriptionStore {
     try {
       const token = openWith(wrap, d.token_wrap, d.token_hash);
       if (hashSecret(token) !== d.token_hash) return undefined;
-      return { token, token_hash: d.token_hash, email: d.email, lang: d.lang, expires_at: d.expires_at };
+      return { token, token_hash: d.token_hash, email: d.email, lang: d.lang, expires_at: d.expires_at, ...(d.trial ? { trial: true as const, ...(d.trial_end ? { trial_end: d.trial_end } : {}) } : {}) };
     } catch {
       return undefined;
     }
@@ -1112,18 +1162,41 @@ export class SubscriptionStore {
   }
 
   /** State of a delivery link, without consuming it (GET page; mail scanners may open links). */
-  deliveryState(token: string): Promise<{ state: DeliveryState; lang: string; expires_at?: string }> {
+  deliveryState(token: string): Promise<{ state: DeliveryState; lang: string; expires_at?: string; trial?: boolean; terms_accepted?: boolean; email?: string }> {
     return this.tx((data) => {
       const d = (data.key_deliveries ?? []).find((x) => x.token_hash === hashSecret(token));
       if (!d) return { state: "unknown" as const, lang: "en" };
       if (d.revealed_at) return { state: "revealed" as const, lang: d.lang };
       if (!d.enc || Date.parse(d.expires_at) <= this.now().getTime()) return { state: "expired" as const, lang: d.lang };
-      return { state: "valid" as const, lang: d.lang, expires_at: d.expires_at };
+      return { state: "valid" as const, lang: d.lang, expires_at: d.expires_at, trial: d.trial === true, terms_accepted: !!d.trial_terms_acceptance, ...(d.email ? { email: d.email } : {}) };
     }, false);
   }
 
-  /** Reveal the key ONCE (POST from the page): decrypts, then erases the ciphertext. */
-  revealDeliveredKey(token: string): Promise<{ ok: true; api_key: string; lang: string; key_hint: string } | { ok: false; state: Exclude<DeliveryState, "valid">; lang: string }> {
+  /** G-E1: record the trial Terms checkbox (date, time, CGV version, email, company name, optional phone, marketing opt-out). Idempotent if already recorded. */
+  recordTrialTermsAcceptance(token: string, o: { terms_version?: string | null; organisation?: string; phone?: string; marketing_opt_out?: boolean } = {}): Promise<{ ok: true; acceptance: TrialTermsAcceptance } | { ok: false; state: Exclude<DeliveryState, "valid">; lang: string }> {
+    return this.tx((data) => {
+      const d = (data.key_deliveries ?? []).find((x) => x.token_hash === hashSecret(token));
+      if (!d) return { ok: false as const, state: "unknown" as const, lang: "en" };
+      if (d.revealed_at) return { ok: false as const, state: "revealed" as const, lang: d.lang };
+      if (!d.enc || Date.parse(d.expires_at) <= this.now().getTime()) return { ok: false as const, state: "expired" as const, lang: d.lang };
+      if (!d.trial_terms_acceptance) {
+        const organisation = (o.organisation ?? "").trim();
+        if (!organisation) return { ok: false as const, state: "organisation_required" as const, lang: d.lang };
+        if (!isOptionalPhoneValid(o.phone)) return { ok: false as const, state: "phone_invalid" as const, lang: d.lang };
+        const at = this.now().toISOString();
+        d.trial_terms_acceptance = buildTrialTermsAcceptance(d, { ...o, organisation }, at);
+        rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at);
+      }
+      return { ok: true as const, acceptance: d.trial_terms_acceptance };
+    });
+  }
+
+  /**
+   * Reveal the key ONCE (POST from the page): decrypts, then erases the ciphertext.
+   * G-E1: a trial key is not shown until Terms acceptance is recorded (date, time, version, email).
+   * Pass acceptTrialTerms: true (key-link checkbox, or a test) to record it in the same transaction.
+   */
+  revealDeliveredKey(token: string, o: { acceptTrialTerms?: boolean; terms_version?: string | null; organisation?: string; phone?: string; marketing_opt_out?: boolean } = {}): Promise<{ ok: true; api_key: string; lang: string; key_hint: string; trial_terms_acceptance?: TrialTermsAcceptance } | { ok: false; state: Exclude<DeliveryState, "valid">; lang: string }> {
     return this.tx((data) => {
       const d = (data.key_deliveries ?? []).find((x) => x.token_hash === hashSecret(token));
       if (!d) return { ok: false as const, state: "unknown" as const, lang: "en" };
@@ -1132,10 +1205,21 @@ export class SubscriptionStore {
         this.clearDeliverySecrets(d);
         return { ok: false as const, state: "expired" as const, lang: d.lang };
       }
+      if (d.trial === true) {
+        if (o.acceptTrialTerms === true && !d.trial_terms_acceptance) {
+          const organisation = (o.organisation ?? "").trim();
+          if (!organisation) return { ok: false as const, state: "organisation_required" as const, lang: d.lang };
+          if (!isOptionalPhoneValid(o.phone)) return { ok: false as const, state: "phone_invalid" as const, lang: d.lang };
+          const at = this.now().toISOString();
+          d.trial_terms_acceptance = buildTrialTermsAcceptance(d, { ...o, organisation }, at);
+          rememberMarketingChoice(data, d.email, d.trial_terms_acceptance, at);
+        }
+        if (!d.trial_terms_acceptance) return { ok: false as const, state: "terms_not_accepted" as const, lang: d.lang };
+      }
       const api_key = openKey(d.enc, token, d.token_hash);
       this.clearDeliverySecrets(d);
       d.revealed_at = this.now().toISOString();
-      return { ok: true as const, api_key, lang: d.lang, key_hint: api_key.slice(-4) };
+      return { ok: true as const, api_key, lang: d.lang, key_hint: api_key.slice(-4), ...(d.trial_terms_acceptance ? { trial_terms_acceptance: d.trial_terms_acceptance } : {}) };
     });
   }
 
@@ -1153,6 +1237,93 @@ export class SubscriptionStore {
       const d = (data.key_deliveries ?? []).find((x) => x.token_hash === token_hash);
       if (!d) return;
       if (r.ok) { d.sent_at = this.now().toISOString(); delete d.send_error; } else d.send_error = (r.error ?? "send failed").slice(0, 200);
+    });
+  }
+
+  isMarketingOpposed(email: string): Promise<boolean> {
+    const email_hash = contactEmailHash(email);
+    return this.tx((data) => {
+      if ((data.marketing_opposition ?? []).some((x) => x.email_hash === email_hash)) return true;
+      return (data.key_deliveries ?? []).some((d) => d.trial_terms_acceptance?.marketing_opt_out === true && contactEmailHash(d.trial_terms_acceptance.email || d.email) === email_hash);
+    }, false);
+  }
+
+  addMarketingOpposition(email: string, source: MarketingOppositionSource = "list"): Promise<void> {
+    const email_hash = contactEmailHash(email);
+    const at = this.now().toISOString();
+    return this.tx((data) => {
+      data.marketing_opposition ??= [];
+      if (!data.marketing_opposition.some((x) => x.email_hash === email_hash)) {
+        data.marketing_opposition.push({ email_hash, at, source });
+      }
+      data.prospecting = (data.prospecting ?? []).filter((x) => x.email_hash !== email_hash);
+    });
+  }
+
+  recordProspectingContact(email: string, at?: Date): Promise<void> {
+    const email_hash = contactEmailHash(email);
+    const when = (at ?? this.now()).toISOString();
+    return this.tx((data) => {
+      if ((data.marketing_opposition ?? []).some((x) => x.email_hash === email_hash)) return;
+      data.prospecting ??= [];
+      const row = data.prospecting.find((x) => x.email_hash === email_hash);
+      if (row) row.last_contact_at = when;
+      else data.prospecting.push({ email_hash, last_contact_at: when, created_at: when });
+    });
+  }
+
+  listProspecting(): Promise<ProspectingRecord[]> {
+    return this.tx((data) => [...(data.prospecting ?? [])], false);
+  }
+
+  listMarketingOpposition(): Promise<MarketingOppositionRecord[]> {
+    return this.tx((data) => [...(data.marketing_opposition ?? [])], false);
+  }
+
+  /**
+   * Purge expired personal data:
+   * - trial operational data (including optional phone) 6 months after the trial ends;
+   * - Terms-acceptance proof (company name, email, date, version) 5 years after acceptance;
+   * - prospecting records 3 years after the last contact.
+   * The opposition list is kept so an objection continues to be honoured.
+   */
+  purgeExpiredPersonalData(now?: Date): Promise<{ purged_prospecting: number; purged_trial_data: number; purged_acceptance: number }> {
+    const at = now ?? this.now();
+    return this.tx((data) => {
+      let purged_prospecting = 0, purged_trial_data = 0, purged_acceptance = 0;
+      const kept: ProspectingRecord[] = [];
+      for (const row of data.prospecting ?? []) {
+        if (at.getTime() >= addCalendarYears(new Date(row.last_contact_at), PROSPECTING_DATA_RETENTION_YEARS).getTime()) {
+          purged_prospecting += 1;
+        } else kept.push(row);
+      }
+      data.prospecting = kept;
+      for (const d of data.key_deliveries ?? []) {
+        if (d.trial !== true) continue;
+        const end = d.trial_end || d.created_at;
+        if (end && at.getTime() >= addCalendarMonths(new Date(end), TRIAL_DATA_RETENTION_MONTHS).getTime()) {
+          let changed = false;
+          if (d.trial_terms_acceptance?.phone) {
+            delete d.trial_terms_acceptance.phone;
+            changed = true;
+          }
+          if (d.email && d.trial_terms_acceptance) {
+            // operational address on the delivery is not part of the 5-year proof once the trial data expires
+            // (the proof keeps its own email copy).
+            if (!d.trial_data_purged_at) changed = true;
+          }
+          if (changed || !d.trial_data_purged_at) {
+            d.trial_data_purged_at = at.toISOString();
+            purged_trial_data += 1;
+          }
+        }
+        const acc = d.trial_terms_acceptance;
+        if (acc && at.getTime() >= addCalendarYears(new Date(acc.at), TRIAL_TERMS_ACCEPTANCE_RETENTION_YEARS).getTime()) {
+          delete d.trial_terms_acceptance;
+          purged_acceptance += 1;
+        }
+      }
+      return { purged_prospecting, purged_trial_data, purged_acceptance };
     });
   }
 

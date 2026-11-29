@@ -58,11 +58,11 @@ test("pairing: pending → activation (L4 webhook stand-in) → the key is NEVER
     assert.equal(first.status, "trialing");
     assert.equal(first.api_key, null, "Julien 24/11: never through the pairing / the AI");
     assert.equal(first.key_delivery?.channel, "email_link");
-    const r = await store.revealDeliveredKey(act.delivery!.token);
+    const r = await store.revealDeliveredKey(act.delivery!.token, { acceptTrialTerms: true, organisation: "Test Organisation" });
     assert.ok(r.ok);
     const byKey = await store.getSubscription({ api_key: r.ok ? r.api_key : "" });
     assert.equal(byKey.ok, true);
-    assert.equal((await store.revealDeliveredKey(act.delivery!.token)).ok, false, "link works once");
+    assert.equal((await store.revealDeliveredKey(act.delivery!.token, { acceptTrialTerms: true, organisation: "Test Organisation" })).ok, false, "link works once");
   }
   const raw = await fs.readFile(path.join(dir, "subscriptions.json"), "utf8");
   assert.ok(!raw.includes(p.pairing_code), "pairing code stored hashed");

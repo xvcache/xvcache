@@ -1,5 +1,7 @@
 import type http from "node:http";
 import type { PendingKeyDelivery, SubscriptionStore } from "./subscriptions.js";
+import { TRIAL_TERMS_ACCEPTANCE_MESSAGE, TERMS_VERSION, TRIAL_COMMERCIAL_CONTACT_NOTICE, TRIAL_MARKETING_OPT_OUT_LABEL } from "./v1-rules.js";
+import type { DeliveryState } from "./subscriptions.js";
 
 /**
  * 0.3.0 — delivery of the API key after payment, by email, through Cloudflare Email Sending (REST API).
@@ -55,44 +57,89 @@ export const PUBLISHER_LINE = "XVcache est édité par RENO'LINE SARL, 6 rue du 
 const PUBLISHER_LINE_EN = "XVcache is published by RENO'LINE SARL, 6 rue du Commerce, 68420 Herrlisheim-près-Colmar, France, RCS Colmar 832 059 513.";
 
 /** The email: a link, its expiry, never the key. */
-export function keyLinkEmail(o: { link: string; expires_at: string; lang: string }): { subject: string; text: string; html: string } {
+function parisDate(iso: string, lang: string): string {
+  return new Intl.DateTimeFormat(lang === "fr" ? "fr-FR" : "en-GB", { timeZone: "Europe/Paris", dateStyle: "long" }).format(new Date(iso));
+}
+
+/**
+ * The email: a link, its expiry, never the key.
+ * G-E3: when trial is true, use the trial wording (Sophie, 29/11/2026-cgv-essai-libre-service.md), not "Thank you for subscribing".
+ */
+export function keyLinkEmail(o: { link: string; expires_at: string; lang: string; trial?: boolean; trial_end?: string }): { subject: string; text: string; html: string } {
   const fr = o.lang === "fr";
   const until = parisTime(o.expires_at, fr ? "fr" : "en");
-  const lines = fr
-    ? [
-        "Bonjour,",
-        "",
-        "Merci pour votre abonnement XVcache Coffre horodaté.",
-        "Votre clé d'accès n'est jamais affichée dans votre assistant IA. Ce lien personnel vous permet de l'afficher une seule fois :",
-        "",
-        o.link,
-        "",
-        `Le lien fonctionne une seule fois et expire le ${until}. Ne le transférez pas. Pour votre sécurité, la clé n'est jamais envoyée par email.`,
-        "Si vous n'êtes pas à l'origine de cet abonnement, ignorez ce message et répondez-nous.",
-        "",
-        "Vos factures, votre moyen de paiement et la résiliation se gèrent depuis l'espace client Stripe indiqué dans vos emails de facturation.",
-        "",
-        PUBLISHER_LINE,
-      ]
-    : [
-        "Hello,",
-        "",
-        "Thank you for subscribing to XVcache Coffre horodaté.",
-        "Your access key is never shown in your AI assistant. This personal link shows it once:",
-        "",
-        o.link,
-        "",
-        `The link works once and expires on ${until}. Do not forward it. For your security, the key is never sent by email.`,
-        "If you did not subscribe, ignore this message and reply to let us know.",
-        "",
-        "Invoices, payment method and cancellation are managed in the Stripe customer portal linked in your billing emails.",
-        "",
-        PUBLISHER_LINE_EN,
-      ];
-  const subject = fr ? "XVcache : votre lien pour afficher votre clé d'accès (usage unique)" : "XVcache: your link to view your access key (one-time)";
+  const publisher = fr ? PUBLISHER_LINE : PUBLISHER_LINE_EN;
+  let lines: string[];
+  let subject: string;
+  if (o.trial === true) {
+    const end = o.trial_end
+      ? (fr ? `Il prendra fin le ${parisDate(o.trial_end, "fr")}` : `It will end on ${parisDate(o.trial_end, "en")}`)
+      : (fr ? "Il prendra fin 14 jours après sa création" : "It will end 14 days after it was created");
+    subject = fr ? "XVcache : votre lien pour afficher votre clé d'essai (usage unique)" : "XVcache: your link to view your trial key (one-time)";
+    lines = fr
+      ? [
+          "Bonjour,",
+          "",
+          `Votre essai gratuit de 14 jours de XVcache Coffre horodaté a commencé. ${end}, sans aucun prélèvement : aucun moyen de paiement ne vous a été demandé.`,
+          "Ce lien personnel vous permet d'afficher votre clé d'accès une seule fois, après avoir confirmé agir pour votre activité professionnelle et accepté les conditions de l'essai :",
+          "",
+          o.link,
+          "",
+          `Le lien fonctionne une seule fois et expire le ${until}. Ne le transférez pas. Pour votre sécurité, la clé n'est jamais envoyée par e-mail.`,
+          "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message et répondez-nous.",
+          "",
+          publisher,
+        ]
+      : [
+          "Hello,",
+          "",
+          `Your 14-day free trial of XVcache Coffre horodaté has started. ${end}, with no charge at all: no payment method was requested.`,
+          "This personal link shows your access key once, after you confirm that you are acting for your business and accept the trial terms:",
+          "",
+          o.link,
+          "",
+          `The link works once and expires on ${until}. Do not forward it. For your security, the key is never sent by email.`,
+          "If you did not request this trial, ignore this message and reply to let us know.",
+          "",
+          publisher,
+        ];
+  } else {
+    lines = fr
+      ? [
+          "Bonjour,",
+          "",
+          "Merci pour votre abonnement XVcache Coffre horodaté.",
+          "Votre clé d'accès n'est jamais affichée dans votre assistant IA. Ce lien personnel vous permet de l'afficher une seule fois :",
+          "",
+          o.link,
+          "",
+          `Le lien fonctionne une seule fois et expire le ${until}. Ne le transférez pas. Pour votre sécurité, la clé n'est jamais envoyée par email.`,
+          "Si vous n'êtes pas à l'origine de cet abonnement, ignorez ce message et répondez-nous.",
+          "",
+          "Vos factures, votre moyen de paiement et la résiliation se gèrent depuis l'espace client Stripe indiqué dans vos emails de facturation.",
+          "",
+          PUBLISHER_LINE,
+        ]
+      : [
+          "Hello,",
+          "",
+          "Thank you for subscribing to XVcache Coffre horodaté.",
+          "Your access key is never shown in your AI assistant. This personal link shows it once:",
+          "",
+          o.link,
+          "",
+          `The link works once and expires on ${until}. Do not forward it. For your security, the key is never sent by email.`,
+          "If you did not subscribe, ignore this message and reply to let us know.",
+          "",
+          "Invoices, payment method and cancellation are managed in the Stripe customer portal linked in your billing emails.",
+          "",
+          PUBLISHER_LINE_EN,
+        ];
+    subject = fr ? "XVcache : votre lien pour afficher votre clé d'accès (usage unique)" : "XVcache: your link to view your access key (one-time)";
+  }
   const html = `<!doctype html><html lang="${fr ? "fr" : "en"}"><body style="font-family:Arial,Helvetica,sans-serif;color:#0E1626;line-height:1.5;max-width:560px">`
     + lines.map((l) => (l === o.link
-      ? `<p><a href="${esc(o.link)}" style="display:inline-block;background:#0E1626;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">${fr ? "Afficher ma clé (une seule fois)" : "Show my key (once)"}</a></p>`
+      ? `<p><a href="${esc(o.link)}" style="display:inline-block;background:#0E1626;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">${fr ? (o.trial === true ? "Afficher ma clé d'essai (une seule fois)" : "Afficher ma clé (une seule fois)") : (o.trial === true ? "Show my trial key (once)" : "Show my key (once)")}</a></p>`
       : l === "" ? "" : `<p>${esc(l)}</p>`)).join("")
     + `</body></html>`;
   return { subject, text: lines.join("\n"), html };
@@ -140,7 +187,7 @@ export class KeyDeliveryService {
 
   private async run(d: PendingKeyDelivery): Promise<void> {
     if (await this.o.store.deliveryAlreadySent(d.token_hash)) return;
-    const mail = keyLinkEmail({ link: this.linkFor(d.token), expires_at: d.expires_at, lang: d.lang });
+    const mail = keyLinkEmail({ link: this.linkFor(d.token), expires_at: d.expires_at, lang: d.lang, trial: d.trial === true, trial_end: d.trial_end });
     const delays = this.o.retryDelaysMs ?? [0, 60_000, 600_000];
     const id = d.token_hash.slice(0, 12);
     let last = "";
@@ -192,7 +239,45 @@ function gone(res: http.ServerResponse, state: string, lang: string): void {
   send(res, state === "unknown" ? 404 : 410, page(lang, fr ? "Lien indisponible" : "Link unavailable", `<p>${esc(msg)}</p>`));
 }
 
-/** GET /key/<token> → button; POST /key/<token> → the key, once. */
+/** Render Sophie's markdown [label](url) as a single HTML link; everything else is escaped. */
+function checkboxLabelHtml(text: string): string {
+  return esc(text).replace(/\[([^\]]+)\]\((https:[^)]+)\)/g, '<a href="$2">$1</a>');
+}
+
+function trialFormError(lang: string, state: Exclude<DeliveryState, "valid"> | "missing" | undefined): string {
+  const fr = lang === "fr";
+  const msg = state === "organisation_required"
+    ? (fr ? "Indiquez la dénomination de la société pour afficher la clé." : "Enter the company name to show the key.")
+    : state === "phone_invalid"
+    ? (fr ? "Le numéro de téléphone n'est pas dans un format reconnu. Laissez le champ vide ou corrigez-le." : "The phone number format is not recognised. Leave the field empty or correct it.")
+    : state === "terms_not_accepted" || state === "missing"
+    ? (fr ? "Cochez la case pour afficher la clé. Elle n'est pas pré-cochée." : "Tick the box to show the key. It is not pre-ticked.")
+    : "";
+  return msg ? `<p style="color:#a40000"><strong>${esc(msg)}</strong></p>` : "";
+}
+
+function trialTermsForm(token: string, lang: string, until: string, errState?: Exclude<DeliveryState, "valid"> | "missing", posted?: { organisation?: string; phone?: string }): string {
+  const fr = lang === "fr";
+  const label = fr ? TRIAL_TERMS_ACCEPTANCE_MESSAGE.fr : TRIAL_TERMS_ACCEPTANCE_MESSAGE.en;
+  const notice = fr ? TRIAL_COMMERCIAL_CONTACT_NOTICE.fr : TRIAL_COMMERCIAL_CONTACT_NOTICE.en;
+  const optOut = fr ? TRIAL_MARKETING_OPT_OUT_LABEL.fr : TRIAL_MARKETING_OPT_OUT_LABEL.en;
+  const orgVal = esc(posted?.organisation ?? "");
+  const phoneVal = esc(posted?.phone ?? "");
+  return `<p>${esc(fr ? "La clé s'affichera une seule fois, après acceptation des conditions de l'essai. Préparez un endroit sûr pour la sauvegarder (gestionnaire de mots de passe), puis ajoutez-la dans les réglages du connecteur XVcache de votre assistant IA, jamais dans la conversation." : "The key will be shown only once, after you accept the trial terms. Have a safe place ready to save it (password manager), then add it to the XVcache connector settings of your AI assistant, never in the conversation.")}</p>`
+    + `<p><small>${esc(fr ? `Lien valable jusqu'au ${until}, une seule fois.` : `Link valid until ${until}, once.`)}</small></p>`
+    + trialFormError(lang, errState)
+    + `<form method="post" action="${KEY_PAGE_PREFIX}${token}">`
+    + `<p><label style="display:block;margin:12px 0">${esc(fr ? "Dénomination de la société (obligatoire)" : "Company name (required)")}<br>`
+    + `<input type="text" name="organisation" required maxlength="200" value="${orgVal}" autocomplete="organization"></label></p>`
+    + `<p><label style="display:block;margin:12px 0">${esc(fr ? "Téléphone (facultatif)" : "Telephone (optional)")}<br>`
+    + `<input type="tel" name="phone" maxlength="32" value="${phoneVal}" autocomplete="tel"></label></p>`
+    + `<p><label style="display:block;margin:12px 0"><input type="checkbox" name="accept_trial_terms" value="1"> ${checkboxLabelHtml(label)}</label></p>`
+    + `<p style="margin:12px 0"><small>${esc(notice)}</small></p>`
+    + `<p><label style="display:block;margin:12px 0"><input type="checkbox" name="marketing_opt_out" value="1"> ${esc(optOut)}</label></p>`
+    + `<button type="submit">${esc(fr ? "Afficher ma clé maintenant" : "Show my key now")}</button></form>`;
+}
+
+/** GET /key/<token> → button (and the trial Terms checkbox when needed); POST /key/<token> → the key, once. */
 export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerResponse, token: string, store: SubscriptionStore, mcpUrl = "https://mcp.xvcache.com/mcp"): Promise<void> {
   if (!TOKEN_RE.test(token)) { gone(res, "unknown", "en"); return; }
   if (req.method === "GET" || req.method === "HEAD") {
@@ -200,6 +285,10 @@ export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerR
     if (st.state !== "valid") { gone(res, st.state, st.lang); return; }
     const fr = st.lang === "fr";
     const until = parisTime(st.expires_at!, fr ? "fr" : "en");
+    if (st.trial === true && st.terms_accepted !== true) {
+      send(res, 200, page(st.lang, fr ? "Votre clé d'essai XVcache" : "Your XVcache trial key", trialTermsForm(token, st.lang, until)));
+      return;
+    }
     send(res, 200, page(st.lang, fr ? "Votre clé d'accès XVcache" : "Your XVcache access key",
       `<p>${esc(fr ? "La clé s'affichera une seule fois. Préparez un endroit sûr pour la sauvegarder (gestionnaire de mots de passe), puis ajoutez-la dans les réglages du connecteur XVcache de votre assistant IA, jamais dans la conversation." : "The key will be shown only once. Have a safe place ready to save it (password manager), then add it to the XVcache connector settings of your AI assistant, never in the conversation.")}</p>`
       + `<p><small>${esc(fr ? `Lien valable jusqu'au ${until}, une seule fois.` : `Link valid until ${until}, once.`)}</small></p>`
@@ -207,8 +296,22 @@ export async function handleKeyPage(req: http.IncomingMessage, res: http.ServerR
     return;
   }
   if (req.method === "POST") {
-    for await (const _ of req) { /* drain the (empty) form body */ }
-    const r = await store.revealDeliveredKey(token);
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const form = new URLSearchParams(Buffer.concat(chunks).toString());
+    const accepted = form.get("accept_trial_terms") === "1";
+    const organisation = (form.get("organisation") ?? "").trim();
+    const phone = (form.get("phone") ?? "").trim();
+    const marketing_opt_out = form.get("marketing_opt_out") === "1";
+    const posted = { organisation, phone };
+    const r = await store.revealDeliveredKey(token, accepted
+      ? { acceptTrialTerms: true, terms_version: TERMS_VERSION, organisation, phone: phone || undefined, marketing_opt_out }
+      : {});
+    if (!r.ok && (r.state === "terms_not_accepted" || r.state === "organisation_required" || r.state === "phone_invalid")) {
+      const until = parisTime((await store.deliveryState(token)).expires_at ?? new Date().toISOString(), r.lang === "fr" ? "fr" : "en");
+      send(res, 200, page(r.lang, r.lang === "fr" ? "Votre clé d'essai XVcache" : "Your XVcache trial key", trialTermsForm(token, r.lang, until, r.state, posted)));
+      return;
+    }
     if (!r.ok) { gone(res, r.state, r.lang); return; }
     const fr = r.lang === "fr";
     send(res, 200, page(r.lang, fr ? "Votre clé d'accès XVcache" : "Your XVcache access key",

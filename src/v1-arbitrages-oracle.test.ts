@@ -140,7 +140,7 @@ async function setup(name: string, o: SetupOpts = {}) {
   const m = o.api === undefined ? mockApi() : o.api;
   const billing = m ? serverCheckoutBilling({ api: m.api, store, priceTable: TABLE, publicBaseUrl: "https://mcp.example.invalid" }) : paymentLinkBilling("https://buy.stripe.com/test_localfake");
   const srv = await startRemoteServer({
-    store, witness, dataDir, port: 0, billing, stripeWebhookSecret: SECRET, billingTestMode: true,
+    store, witness, dataDir, port: 0, billing, stripeWebhookSecret: SECRET, billingTestMode: true, trialLive: true,
     stripePriceTable: TABLE, onOperatorAlert: (msg) => alerts.push(msg), keyDelivery, ...(m ? { stripeServerApi: m.api } : {}),
   });
   return { store, srv, hook: srv.url.replace(/\/mcp$/, STRIPE_WEBHOOK_PATH), alerts, deliveries, dataDir, m: m as Mock };
@@ -155,7 +155,7 @@ async function tool(url: string, name: string, args: Record<string, unknown>, ap
 const upgrade = (url: string, plan_id: string, extra: Record<string, unknown> = {}) =>
   tool(url, "request_upgrade", { plan_id, human_confirmed: true, consent_quote: "Oui, je souscris", lang: "fr", ...extra });
 async function reveal(store: SubscriptionStore, d: PendingKeyDelivery): Promise<string> {
-  const r = await store.revealDeliveredKey(d.token);
+  const r = await store.revealDeliveredKey(d.token, { acceptTrialTerms: true, organisation: "Test Organisation" });
   assert.ok(r.ok, JSON.stringify(r));
   return r.api_key;
 }

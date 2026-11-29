@@ -236,7 +236,7 @@ test("single-question journey (fake billing, tests only): get_offer → present_
     assert.equal(sub.status, "trialing");
     assert.equal(sub.api_key, null);
     assert.equal(sub.default_lang, "nl");
-    const shown = await store.revealDeliveredKey(act.delivery!.token);
+    const shown = await store.revealDeliveredKey(act.delivery!.token, { acceptTrialTerms: true, organisation: "Test Organisation" });
     assert.ok(shown.ok);
     const lawyer = await connect(srv.url, shown.ok ? shown.api_key : "");
     const cert = await lawyer.callTool({ name: "certify_document", arguments: { sha256: sha("pleidooi.pdf"), label: "Pleidooi v2" } }) as ToolOut;

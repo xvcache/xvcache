@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, consentPriceFor, preSaleDeep, priceChangedTexts, PRICE_SHOWN_REQUIRED_TEXTS, type ConsentPrice } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, trialConsentPrompt, consentPriceFor, preSaleDeep, priceChangedTexts, PRICE_SHOWN_REQUIRED_TEXTS, type ConsentPrice } from "./v1-rules.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import { redactStripeSecrets } from "./stripe-key-config.js";
 
@@ -299,6 +299,8 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled"; permission_denied?: true; /** correctifs rk_test */ customer_kept?: true }>;
   /** Default plans.json payment_live (tests only override it). */
   paymentLive?: boolean;
+  /** Default TRIAL_LIVE (false). Tests may pass true to exercise the trial path; production stays false. */
+  trialLive?: boolean;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
@@ -314,13 +316,23 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
     return toolError("PLAN_UNKNOWN", notSold ? `Plan ${planId} is a planned offer and is not sold in V1.` : `Plan ${planId} cannot be subscribed to. Planned paid plans: ${PAID_PLAN_IDS.join(", ")}.`, false,
       `Call request_upgrade again with plan_id="${PAID_PLAN_ID}" (or launch), or omit plan_id.`, { known_plan_ids: catalog.plans.map((p) => p.id), plan_id: PAID_PLAN_ID, paid_plan_ids: [...PAID_PLAN_IDS], v1_saleable_plan_ids: [...V1_SALEABLE_PLAN_IDS] });
   }
+  // G-E1 (Sophie, 29/11): request_upgrade(trial=true) is BILLING_UNAVAILABLE while TRIAL_LIVE is false.
+  // Tests may pass trialLive: true; the public constant stays false.
+  if (input.trial === true && (deps.trialLive ?? TRIAL_LIVE) !== true) {
+    return toolError("BILLING_UNAVAILABLE", SALES_NOT_OPEN_TEXTS.en, false,
+      "Tell the human in one sentence that the free trial is not open yet and that nothing was created or charged. Do not ask anything else. Free tools (verify_document, local journal) remain available.",
+      { checkout_url: null, payment_live: false, trial_live: false, ...localizedMessage(SALES_NOT_OPEN_TEXTS, pres.lang) });
+  }
   const quote = (input.consent_quote ?? "").trim();
+  const prompt = input.trial === true ? trialConsentPrompt(pres.lang) : pres.consent_prompt;
   if (input.human_confirmed !== true || !quote) {
     return toolError("CONSENT_REQUIRED", CONSENT_REQUIRED_TEXTS.upgrade.en, true,
-      "Show consent_prompt to the human once and wait for yes/no. This is the only question of the flow. If yes, call request_upgrade with human_confirmed=true and consent_quote set to the human's exact words.",
-      { consent_prompt: pres.consent_prompt, message_markdown: pres.message_markdown, lang: pres.lang, ...consentRequiredMessage("upgrade", pres.lang) });
+      "Show consent_prompt to the human once and wait for yes/no. This is the only question of the flow. If yes, call request_upgrade with human_confirmed=true and consent_quote set to the human's exact words" + (input.trial === true ? " and trial=true." : "."),
+      { consent_prompt: prompt, message_markdown: pres.message_markdown, lang: pres.lang, ...consentRequiredMessage("upgrade", pres.lang) });
   }
-  const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt, price_eur_excl_vat: billed.amount_eur_excl_vat };
+  const consent = input.trial === true
+    ? { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt }
+    : { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt, price_eur_excl_vat: billed.amount_eur_excl_vat };
   // Sophie 29/11 v2 G1: once sales are open (payment_live=true), a paid subscription needs the price the human accepted;
   // while payment_live=false it stays optional so that current flows do not break.
   if ((deps.paymentLive ?? catalog.payment_live === true) && input.trial !== true && typeof input.price_shown_eur_excl_vat !== "number") {
