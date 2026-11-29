@@ -952,8 +952,7 @@ function ymdKey(p: { y: number; m: number; d: number } | [number, number, number
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 /**
- * French public holidays (Sophie, 29/11/2026): 1 January, Easter Monday, 1 May, 8 May,
- * Ascension, Whit Monday, 14 July, 15 August, 1 November, 11 November, 25 December.
+ * French public holidays (Sophie, 29/11/2026), plus Alsace-Moselle local holidays (R7).
  */
 export function isFrenchPublicHoliday(y: number, m: number, d: number): boolean {
   const easter = easterSundayGregorian(y);
@@ -966,6 +965,9 @@ export function isFrenchPublicHoliday(y: number, m: number, d: number): boolean 
     ymdKey([y, 11, 1]),
     ymdKey([y, 11, 11]),
     ymdKey([y, 12, 25]),
+    // Alsace-Moselle (siège de RENO'LINE, Haut-Rhin) : Vendredi saint et 26 décembre, art. L3134-13 du Code du travail
+    ymdKey([y, 12, 26]),
+    ymdKey(addCivilDays(easter.y, easter.m, easter.d, -2)),
     ymdKey(addCivilDays(easter.y, easter.m, easter.d, 1)),
     ymdKey(addCivilDays(easter.y, easter.m, easter.d, 39)),
     ymdKey(addCivilDays(easter.y, easter.m, easter.d, 50)),

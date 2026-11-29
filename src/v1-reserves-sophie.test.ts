@@ -275,10 +275,30 @@ test("addBusinessDaysParis skips French public holidays, including a May bridge 
   const afterMayDay = addBusinessDaysParis(beforeMayDay, 2);
   assert.equal(afterMayDay.toISOString(), "2025-05-05T08:00:00.000Z");
 
-  // Noël 2026 (vendredi): jeudi 24 décembre 10h Paris + 2 jours ouvrés → mardi 29 décembre 10h Paris.
+  // Jeu. 24/12/2026 10h Paris + 2 jours ouvrés → mardi 29/12/2026 10h Paris.
+  // (Le 26/12/2026 tombe un samedi : il ne décale pas le décompte. Sémantique : on part du lendemain,
+  //  vendredi 25 Noël sauté, samedi 26 et dimanche 27 sautés, lundi 28 = 1, mardi 29 = 2.)
+  assert.equal(isFrenchPublicHoliday(2026, 12, 26), true);
   const beforeXmas = new Date("2026-12-24T09:00:00.000Z");
   const afterXmas = addBusinessDaysParis(beforeXmas, 2);
   assert.equal(afterXmas.toISOString(), "2026-12-29T09:00:00.000Z");
+
+  // Mer. 24/03/2027 10h Paris + 2 jours ouvrés, avec Vendredi saint (26/03) et lundi de Pâques (29/03)
+  // → mardi 30/03/2027 10h Paris (CEST). Sans le Vendredi saint, le 2e jour ouvré serait le vendredi 26.
+  const easter2027 = easterSundayGregorian(2027);
+  assert.deepEqual(easter2027, { y: 2027, m: 3, d: 28 });
+  assert.equal(isFrenchPublicHoliday(2027, 3, 26), true, "Vendredi saint 2027");
+  assert.equal(isFrenchPublicHoliday(2027, 3, 29), true, "lundi de Pâques 2027");
+  const beforeGoodFriday = new Date("2027-03-24T09:00:00.000Z");
+  const afterGoodFriday = addBusinessDaysParis(beforeGoodFriday, 2);
+  assert.equal(afterGoodFriday.toISOString(), "2027-03-30T08:00:00.000Z");
+
+  // 26/12/2028 tombe un mardi : vendredi 22/12/2028 10h Paris + 2 jours ouvrés → jeudi 28/12/2028.
+  // Sans le 26/12, le 2e jour ouvré serait le mercredi 27 (lun. 25 Noël sauté, mar. 26 = 1, mer. 27 = 2).
+  assert.equal(isFrenchPublicHoliday(2028, 12, 26), true);
+  const beforeStStephen = new Date("2028-12-22T09:00:00.000Z");
+  const afterStStephen = addBusinessDaysParis(beforeStStephen, 2);
+  assert.equal(afterStStephen.toISOString(), "2028-12-28T09:00:00.000Z");
 });
 
 test("the local site build uses the not-open-yet trial titles, CTA, A-9 variant and B5 bis denomination wording", async () => {
