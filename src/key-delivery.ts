@@ -354,7 +354,7 @@ export async function handleUnsubscribePage(req: http.IncomingMessage, res: http
   if (!verified.ok) { invalid(); return; }
   if (req.method === "GET" || req.method === "HEAD") {
     send(res, 200, page(lang, fr ? "Confirmer la désinscription" : "Confirm unsubscribe",
-      `<p>${esc(fr ? "Confirmez-vous ne plus vouloir recevoir d'informations commerciales de XVcache ?" : "Do you confirm that you no longer wish to receive marketing communications from XVcache?")}</p>`
+      `<p>${esc(fr ? "Confirmez-vous ne plus vouloir recevoir d'informations commerciales de XVcache, ni par e-mail ni par téléphone ?" : "Do you confirm that you no longer wish to receive marketing communications from XVcache, by email or by telephone?")}</p>`
       + `<form method="post" action="${COMMERCIAL_UNSUBSCRIBE_PATH}?token=${encodeURIComponent(token)}">`
       + `<button type="submit">${esc(fr ? "Confirmer la désinscription" : "Confirm unsubscribe")}</button></form>`));
     return;
@@ -365,7 +365,7 @@ export async function handleUnsubscribePage(req: http.IncomingMessage, res: http
     const r = await store.consumeUnsubscribeToken(token);
     if (!r.ok) { invalid(); return; }
     send(res, 200, page(lang, fr ? "Désinscription confirmée" : "Unsubscribe confirmed",
-      `<p>${esc(fr ? "Votre demande a été prise en compte. Vous ne recevrez plus d'informations commerciales de XVcache. Nous conservons une empreinte de votre adresse e-mail dans une liste d'opposition, uniquement pour respecter ce choix." : "Your request has been recorded. You will no longer receive marketing communications from XVcache. We keep a hash of your email address on an objection list, solely to respect that choice.")}</p>`));
+      `<p>${esc(fr ? "Votre demande a été prise en compte. Vous ne recevrez plus d'informations commerciales de XVcache, ni par e-mail ni par téléphone. Nous conservons une empreinte de votre adresse e-mail dans une liste d'opposition, uniquement pour respecter ce choix." : "Your request has been recorded. You will no longer receive marketing communications from XVcache, by email or by telephone. We keep a hash of your email address on an objection list, solely to respect that choice.")}</p>`));
     return;
   }
   res.writeHead(405, { Allow: "GET, POST" }).end();

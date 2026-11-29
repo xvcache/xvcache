@@ -16,7 +16,7 @@ import { simulateSendCommercialEmail, unsubscribeUrl } from "./commercial-email.
 import {
   TRIAL_LIVE, TERMS_VERSION, TERMS_URL, PRIVACY_URL,
   trialLivePreconditionsMet, assertTrialLiveAllowed,
-  TRIAL_MARKETING_OPT_OUT_LABEL, addBusinessDaysParis,
+  TRIAL_MARKETING_OPT_OUT_LABEL, addBusinessDaysParis, isFrenchPublicHoliday, easterSundayGregorian,
   TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS, COMMERCIAL_UNSUBSCRIBE_PATH,
   addCalendarMonths, PUBLIC_PRIVACY_PAGE,
 } from "./v1-rules.js";
@@ -107,10 +107,7 @@ test("G4 / G5: prospecting record is distinct; last_inbound_contact_at is not up
     now: () => start, email: "inbound@cabinet.example",
   });
   const afterCreate = await store.listProspecting();
-  assert.equal(afterCreate.length, 1);
-  const createdAt = afterCreate[0].last_inbound_contact_at;
-  assert.ok(createdAt);
-  assert.equal(afterCreate[0].email, "inbound@cabinet.example");
+  assert.equal(afterCreate.length, 0, "R1: no prospecting record until /key/ acceptance");
 
   const later = new Date("2026-11-29T15:00:00.000Z");
   await store.revealDeliveredKey(delivery.token, {
@@ -119,6 +116,7 @@ test("G4 / G5: prospecting record is distinct; last_inbound_contact_at is not up
   // The store clock is fixed at `start` if we didn't move it; reveal uses store.now().
   const afterAccept = await store.listProspecting();
   assert.equal(afterAccept.length, 1);
+  assert.equal(afterAccept[0].email, "inbound@cabinet.example");
   assert.equal(afterAccept[0].organisation, "Cabinet Inbound");
   assert.equal(afterAccept[0].phone, "0612345678");
   assert.equal(afterAccept[0].lang, "fr");
@@ -136,6 +134,51 @@ test("G4 / G5: prospecting record is distinct; last_inbound_contact_at is not up
   assert.equal(afterSend[0].last_inbound_contact_at, inboundAfterAccept, "outbound commercial send must not bump last_inbound_contact_at");
   assert.equal(afterSend[0].phone, "0612345678");
   void later;
+});
+
+test("R1: creating a trial without opening /key/ does not create a prospecting record", async () => {
+  const { store } = await makeTrialDelivery("r1-no-key", { email: "nokey@cabinet.example" });
+  assert.equal((await store.listProspecting()).length, 0);
+});
+
+test("R1: ticking the marketing opt-out box on /key/ does not create a prospecting record", async () => {
+  const { store, delivery } = await makeTrialDelivery("r1-optout", { email: "r1oppose@cabinet.example" });
+  assert.equal((await store.listProspecting()).length, 0);
+  await store.revealDeliveredKey(delivery.token, {
+    acceptTrialTerms: true, organisation: "Cabinet R1", phone: "0612223333", marketing_opt_out: true,
+  });
+  assert.equal((await store.listProspecting()).length, 0);
+  assert.equal(await store.isMarketingOpposed("r1oppose@cabinet.example"), true);
+});
+
+test("R1: a later trial updates last_inbound_contact_at only if a fiche already exists", async () => {
+  const t1 = new Date("2026-11-29T10:00:00.000Z");
+  const t2 = new Date("2026-12-02T10:00:00.000Z");
+  let now = t1;
+  const first = await makeTrialDelivery("r1-second-a", { now: () => now, email: "deja@cabinet.example" });
+  assert.equal((await first.store.listProspecting()).length, 0);
+  await first.store.revealDeliveredKey(first.delivery.token, { acceptTrialTerms: true, organisation: "Cabinet Déjà" });
+  const afterFirst = await first.store.listProspecting();
+  assert.equal(afterFirst.length, 1);
+  const firstAt = afterFirst[0].last_inbound_contact_at;
+  now = t2;
+  const made = await first.store.createPairingIfAvailable({
+    plan_id: "essentiel", lang: "fr",
+    consent: { quote: "oui", at: now.toISOString() }, trial: true,
+  });
+  if (!("pairing_code" in made)) throw new Error(JSON.stringify(made));
+  const created = await first.store.beginTrialCreation({ pairing_code: made.pairing_code, email: "deja@cabinet.example", price_id: "price_test_essai" });
+  if (isToolError(created)) throw new Error(JSON.stringify(created));
+  const id = created.id;
+  const done = await first.store.completeTrialCreation(id, {
+    customer: "cus_r1_second", subscription: "sub_r1_second", status: "trialing",
+    cancel_at_period_end: true, trial_end: Math.floor(now.getTime() / 1000) + 14 * 86400,
+  });
+  assert.equal(done.ok, true, JSON.stringify(done));
+  const afterSecond = await first.store.listProspecting();
+  assert.equal(afterSecond.length, 1);
+  assert.equal(afterSecond[0].last_inbound_contact_at, t2.toISOString());
+  assert.notEqual(afterSecond[0].last_inbound_contact_at, firstAt);
 });
 
 test("G3: on opposition, phone is not kept on a prospecting record and is purged with trial data at 6 months", async () => {
@@ -168,7 +211,7 @@ test("G6: GET /unsubscribe shows a confirmation page; POST adds the address to t
     const get = await fetch(`${httpSrv.base}${COMMERCIAL_UNSUBSCRIBE_PATH}?token=${encodeURIComponent(token)}`);
     assert.equal(get.status, 200);
     const getHtml = unescHtml(await get.text());
-    assert.equal(getHtml.includes("Confirmez-vous ne plus vouloir recevoir d'informations commerciales de XVcache ?"), true);
+    assert.equal(getHtml.includes("Confirmez-vous ne plus vouloir recevoir d'informations commerciales de XVcache, ni par e-mail ni par téléphone ?"), true);
     assert.equal(await store.isMarketingOpposed(email), false, "GET must not already add to the list");
     assert.equal((await store.listProspecting()).length, 1);
 
@@ -178,7 +221,7 @@ test("G6: GET /unsubscribe shows a confirmation page; POST adds the address to t
     const post = await fetch(`${httpSrv.base}${COMMERCIAL_UNSUBSCRIBE_PATH}?token=${encodeURIComponent(token)}`, { method: "POST" });
     assert.equal(post.status, 200);
     const postHtml = unescHtml(await post.text());
-    assert.equal(postHtml.includes("Votre demande a été prise en compte"), true);
+    assert.equal(postHtml.includes("Votre demande a été prise en compte. Vous ne recevrez plus d'informations commerciales de XVcache, ni par e-mail ni par téléphone. Nous conservons une empreinte de votre adresse e-mail dans une liste d'opposition, uniquement pour respecter ce choix."), true);
     assert.equal(await store.isMarketingOpposed(email), true);
     const list = await store.listMarketingOpposition();
     assert.equal(list.some((x) => x.email_hash === contactEmailHash(email) && x.source === "unsubscribe"), true);
@@ -210,6 +253,34 @@ test("addBusinessDaysParis skips Saturday and Sunday in Europe/Paris", () => {
   assert.equal(fromSat.toISOString(), "2026-12-01T10:00:00.000Z");
 });
 
+test("addBusinessDaysParis skips French public holidays, including a May bridge and Christmas", () => {
+  // Known dates: Easter 2025-04-20, Easter Monday 2025-04-21, Ascension 2025-05-29, Whit Monday 2025-06-09.
+  const easter2025 = easterSundayGregorian(2025);
+  assert.deepEqual(easter2025, { y: 2025, m: 4, d: 20 });
+  assert.equal(isFrenchPublicHoliday(2025, 4, 21), true);
+  assert.equal(isFrenchPublicHoliday(2025, 5, 1), true);
+  assert.equal(isFrenchPublicHoliday(2025, 5, 8), true);
+  assert.equal(isFrenchPublicHoliday(2025, 5, 29), true);
+  assert.equal(isFrenchPublicHoliday(2025, 6, 9), true);
+  assert.equal(isFrenchPublicHoliday(2026, 12, 25), true);
+  assert.equal(isFrenchPublicHoliday(2026, 11, 27), false);
+
+  // Pont de mai 2025: mercredi 7 mai 10h Paris + 2 jours ouvrés, 8 mai férié (jeudi) → lundi 12 mai 10h Paris.
+  const beforeVictoire = new Date("2025-05-07T08:00:00.000Z");
+  const afterVictoire = addBusinessDaysParis(beforeVictoire, 2);
+  assert.equal(afterVictoire.toISOString(), "2025-05-12T08:00:00.000Z");
+
+  // 1er mai 2025 (jeudi): mercredi 30 avril 10h Paris + 2 jours ouvrés → lundi 5 mai 10h Paris.
+  const beforeMayDay = new Date("2025-04-30T08:00:00.000Z");
+  const afterMayDay = addBusinessDaysParis(beforeMayDay, 2);
+  assert.equal(afterMayDay.toISOString(), "2025-05-05T08:00:00.000Z");
+
+  // Noël 2026 (vendredi): jeudi 24 décembre 10h Paris + 2 jours ouvrés → mardi 29 décembre 10h Paris.
+  const beforeXmas = new Date("2026-12-24T09:00:00.000Z");
+  const afterXmas = addBusinessDaysParis(beforeXmas, 2);
+  assert.equal(afterXmas.toISOString(), "2026-12-29T09:00:00.000Z");
+});
+
 test("the local site build uses the not-open-yet trial titles, CTA, A-9 variant and B5 bis denomination wording", async () => {
   const site = "/workspace/xvcache-site-20261122/site";
   const homeFr = unescHtml(await fs.readFile(path.join(site, "fr", "index.html"), "utf8"));
@@ -221,6 +292,19 @@ test("the local site build uses the not-open-yet trial titles, CTA, A-9 variant 
   assert.equal(cgv.includes("le Client indique la dénomination de son organisation et déclare"), true);
   const terms = await fs.readFile(path.join(site, "terms", "index.html"), "utf8");
   assert.equal(terms.includes("The organisation's name is requested before the key is shown (point 7)."), true);
+  const privacyFr = unescHtml(await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8"));
+  const privacyEn = await fs.readFile(path.join(site, "privacy", "index.html"), "utf8");
+  assert.equal(privacyFr.includes("Pour les exercer ou faire supprimer vos données, écrivez à contact@xvcache.com."), true);
+  assert.equal(privacyEn.includes("To exercise them, or to have your data deleted, write to contact@xvcache.com."), true);
+  const plans = JSON.parse(await fs.readFile(path.join(site, "plans.json"), "utf8"));
+  assert.equal(plans.payment_live, false);
+  const byId = Object.fromEntries(plans.plans.map((pl: { id: string; status?: string; availability?: string }) => [pl.id, pl]));
+  assert.equal(byId.essentiel.status, "announced");
+  assert.equal(byId.essentiel.availability, "announced");
+  assert.equal(byId.launch.status, "announced");
+  assert.equal(byId.launch.availability, "announced");
+  assert.equal(byId.cabinet.status, "planned");
+  assert.equal(byId.cabinet.availability, "planned");
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const execFileAsync = promisify(execFile);

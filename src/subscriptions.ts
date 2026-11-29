@@ -515,6 +515,14 @@ function prospectingLastInbound(row: ProspectingRecord): string {
   return row.last_inbound_contact_at || row.last_contact_at || row.created_at;
 }
 
+/** R1: at trial creation, never create a fiche; only bump last_inbound_contact_at if one already exists (and no opposition). */
+function touchInboundProspectingIfExists(data: StoreFile, email: string, at: string): void {
+  const email_hash = contactEmailHash(email);
+  if ((data.marketing_opposition ?? []).some((x) => x.email_hash === email_hash)) return;
+  const row = (data.prospecting ?? []).find((x) => x.email_hash === email_hash);
+  if (row) row.last_inbound_contact_at = at;
+}
+
 /** G4 / G5: create or refresh the prospecting record only on inbound contact, and only if there is no opposition. */
 function upsertInboundProspecting(data: StoreFile, o: { email: string; organisation?: string; phone?: string; lang?: string }, at: string): void {
   const email_hash = contactEmailHash(o.email);
@@ -874,7 +882,7 @@ export class SubscriptionStore {
       subs[res.subscription] = { ...prev, status: prev?.status ?? "trialing", at: prev?.at ?? res.created ?? 0, customer: res.customer,
         trial_origin: true, cancel_scheduled: prev?.cancel_confirmed_once && prev.cancel_scheduled === false ? false : true, cancel_confirmed_once: true };
       const email = c.email ?? "";
-      if (isEmail(email)) upsertInboundProspecting(data, { email, lang: c.lang }, nowIso);
+      if (isEmail(email)) touchInboundProspectingIfExists(data, email, nowIso);
       delete c.email;
       const api_key = newSecret("xvc_", 32);
       // Stripe's deleted may have arrived BEFORE the (replayed) response: the key is then born ended, never "trialing".

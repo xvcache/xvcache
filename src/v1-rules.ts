@@ -923,9 +923,63 @@ function nextCivilDay(y: number, m: number, d: number): { y: number; m: number; 
   const dt = new Date(Date.UTC(y, m - 1, d + 1));
   return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
 }
+/** Western Easter Sunday (Gregorian / Meeus-Jones-Butcher), used for movable French public holidays. */
+export function easterSundayGregorian(year: number): { y: number; m: number; d: number } {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const mo = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * mo + 114) / 31);
+  const day = ((h + l - 7 * mo + 114) % 31) + 1;
+  return { y: year, m: month, d: day };
+}
+function addCivilDays(y: number, m: number, d: number, n: number): { y: number; m: number; d: number } {
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
+}
+function ymdKey(p: { y: number; m: number; d: number } | [number, number, number]): string {
+  const y = Array.isArray(p) ? p[0] : p.y;
+  const m = Array.isArray(p) ? p[1] : p.m;
+  const d = Array.isArray(p) ? p[2] : p.d;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
 /**
- * Add `days` weekdays (Monday–Friday) in the Europe/Paris calendar, keeping the same local time.
- * Saturday and Sunday are skipped. No public-holiday calendar is applied (Sophie, 29/11/2026).
+ * French public holidays (Sophie, 29/11/2026): 1 January, Easter Monday, 1 May, 8 May,
+ * Ascension, Whit Monday, 14 July, 15 August, 1 November, 11 November, 25 December.
+ */
+export function isFrenchPublicHoliday(y: number, m: number, d: number): boolean {
+  const easter = easterSundayGregorian(y);
+  const holidays = new Set([
+    ymdKey([y, 1, 1]),
+    ymdKey([y, 5, 1]),
+    ymdKey([y, 5, 8]),
+    ymdKey([y, 7, 14]),
+    ymdKey([y, 8, 15]),
+    ymdKey([y, 11, 1]),
+    ymdKey([y, 11, 11]),
+    ymdKey([y, 12, 25]),
+    ymdKey(addCivilDays(easter.y, easter.m, easter.d, 1)),
+    ymdKey(addCivilDays(easter.y, easter.m, easter.d, 39)),
+    ymdKey(addCivilDays(easter.y, easter.m, easter.d, 50)),
+  ]);
+  return holidays.has(ymdKey([y, m, d]));
+}
+function isParisBusinessDay(y: number, m: number, d: number): boolean {
+  const wd = new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay();
+  if (wd === 0 || wd === 6) return false;
+  return !isFrenchPublicHoliday(y, m, d);
+}
+/**
+ * Add `days` business days in the Europe/Paris calendar, keeping the same local time.
+ * Saturday, Sunday and French public holidays are skipped (Sophie, 29/11/2026).
  */
 export function addBusinessDaysParis(from: Date, days: number): Date {
   if (!Number.isFinite(days) || days <= 0) return new Date(from.getTime());
@@ -933,8 +987,7 @@ export function addBusinessDaysParis(from: Date, days: number): Date {
   let left = Math.floor(days);
   while (left > 0) {
     ({ y, m, d } = nextCivilDay(y, m, d));
-    const wd = new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay();
-    if (wd !== 0 && wd !== 6) left--;
+    if (isParisBusinessDay(y, m, d)) left--;
   }
   return fromParisLocal(y, m, d, hh, mm, ss, ms);
 }
