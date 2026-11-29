@@ -66,7 +66,7 @@ test("get_offer(lang=de): contested claims fall back to the validated English te
   assert.match(o.pitch, /enjoys, unless proven otherwise, a presumption of the accuracy of its date/);
   assert.doesNotMatch(o.pitch.replace(/unless proven otherwise/g, ""), /\bprove/i);
   assert.ok(Array.isArray(o.legal_limits) && o.legal_limits.length >= 3);
-  assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');
+  assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, within the limit of 50 places (one per organisation), for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');
   assert.match(String(o.price_details), /Article B4 bis/);
   assert.equal((o.price.plans as unknown[]).length, 3);
   assert.equal(o.price.status, "announced");

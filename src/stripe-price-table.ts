@@ -89,6 +89,8 @@ export function exampleCheckoutPayment(plan_id: "essentiel" | "cabinet" | "launc
   return {
     amount_total: e.amount,
     currency: e.currency,
+    // Lot CGV 29/11 : the session requires acceptance of the terms (consent_collection[terms_of_service]=required).
+    consent: { promotions: null, terms_of_service: "accepted" },
     metadata: { plan_id: e.plan_id, price_id: e.price_id, lookup_key: e.lookup_key },
     line_items: {
       object: "list",

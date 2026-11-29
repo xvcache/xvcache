@@ -115,6 +115,8 @@ export function normalizeStripeEvent(evt: Obj): BillingEvent {
         currency: currencyOf(o.currency),
         // BH3 guard: "always" = a card was required at sign-up (a V1 trial must not collect one).
         payment_method_collection: typeof o.payment_method_collection === "string" ? o.payment_method_collection : undefined,
+        // Julien 29/11 17h40: Terms checkbox of the Checkout page (consent_collection[terms_of_service]=required).
+        terms_of_service: typeof o.consent?.terms_of_service === "string" ? o.consent.terms_of_service : null,
       };
     case "customer.subscription.created":
     case "customer.subscription.updated":
@@ -394,8 +396,10 @@ export async function handleStripeWebhook(req: http.IncomingMessage, res: http.S
   for (const a of [...(r.operator_action ? [r.operator_action] : []), ...(r.operator_actions ?? [])]) await operatorAction(a, evt, o, log, r.last_chance === true);
   if (r.rejected) {
     // V1: no launch seat left (or non-EUR payment): no key, no subscription; listed for the operator. 200 so Stripe does not retry.
-    log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, reason: r.rejected });
-    reply(200, { ok: false, received: evt.id, rejected: true, reason: r.rejected, duplicate: false });
+    const terms = r.rejected === "terms_not_accepted" && norm.kind === "checkout_completed"
+      ? { status: "no_key_terms_not_accepted", terms_of_service: norm.terms_of_service ?? "absent" } : {};
+    log({ ok: false, event: evt.id, type: evt.type, livemode: evt.livemode === true, applied: r.applied, reason: r.rejected, ...terms });
+    reply(200, { ok: false, received: evt.id, rejected: true, reason: r.rejected, duplicate: false, ...("status" in terms ? { status: terms.status } : {}) });
     return;
   }
   const accepted = norm.kind === "checkout_completed" && norm.paid && r.applied.startsWith("key_minted")

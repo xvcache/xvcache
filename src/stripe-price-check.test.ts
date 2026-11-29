@@ -97,6 +97,7 @@ function paidSession(ref: string | null, o: {
     payment_status: "paid",
     amount_total: amount,
     currency,
+    consent: { promotions: null, terms_of_service: "accepted" },
     metadata: { plan_id, price_id, lookup_key },
     line_items: o.line_items ?? { object: "list", data: [line(price_id, amount, currency, lookup_key)] },
   };

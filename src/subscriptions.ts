@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { toolError, type ToolError } from "./errors.js";
-import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
+import { SEATS_FULL_TEXTS, localizedMessage, EXPECTED_CURRENCY, LAUNCH_PLAN_ID, LAUNCH_SEATS_MAX, TRIAL_DAYS, TRIAL_PDF_ACCESS_DAYS, launchSeatReleased, DUPLICATE_PAYMENT_POLICY, PAID_WITHOUT_SEAT_OPTIONS, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_ACCEPTANCE_REQUIRED, TRIAL_END_SEATS_FULL_OPTIONS, TRIAL_END_WITHOUT_CONSENT, LAUNCH_SEAT_HOLD_DURING_CHECKOUT, OPERATOR_QUEUE_OWNER_DEFAULT, OPERATOR_ACTION_DEADLINE_HOURS, KEY_LINK_RESEND, SERVER_CHECKOUT_REQUIRED, TRIAL_SELF_SERVICE_RATE, TRIAL_STRIPE_REQUIREMENTS, TRIAL_GUARD_ENFORCED, TRIAL_GUARD_VIOLATION_OPTIONS, TRIAL_CANCEL_CONFIRM_MS, TRIAL_CREATION_REPLAY_MAX_MS, TRIAL_CONVERSION_NOTICE_TEXTS, SUBSCRIBE_NOW_LABELS, trialConversionPriceText, PREVENTIVE_RETRY, preventiveRetryDelayMs, consentRequiredMessage, type TrialEndSeatsFullOption } from "./v1-rules.js";
 
 /**
  * Subscriptions for the hosted (remote) XVcache server — L3.
@@ -222,6 +222,8 @@ type StripeSubState = { status: SubscriptionStatus; at: number; customer?: strin
  */
 export type OperatorActionKind =
   | "human_review_paid_without_seat"
+  /** Julien 29/11 17h40: a checkout completed without the Terms accepted (consent.terms_of_service !== "accepted"): no key. */
+  | "review_terms_not_accepted"
   | "refund_and_cancel"
   | "trial_end_seats_full"
   | "trial_guard_violation"
@@ -251,6 +253,8 @@ export type OperatorAction = {
     | "trial_creation_unconfirmed"
     /** Recette phase 3 (9d): money collected on a checkout / subscription the price check rejected. */
     | "payment_rejected"
+    /** Julien 29/11 17h40: checkout completed without session.consent.terms_of_service === "accepted". */
+    | "terms_not_accepted"
     /** Julien 17h27: STRIPE_PERMISSION_DENIED (HTTP 403) with the restricted key. */
     | "stripe_permission_denied"
     /** Correctifs rk_test: customer left without subscription by a failed trial creation (kept, reused, never auto-deleted). */
@@ -369,7 +373,9 @@ type BillingEventBody =
       /** Set by the webhook when the price check recognised a Stripe trial checkout (0 € now, price from metadata). */
       trial?: boolean;
       /** BH3: Checkout payment_method_collection ("always" = a card was required; V1 trials need "if_required"). */
-      payment_method_collection?: string }
+      payment_method_collection?: string;
+      /** Julien 29/11 17h40: Stripe session.consent.terms_of_service ("accepted" required to mint a key); null when absent. */
+      terms_of_service?: string | null }
   /** checkout.session.expired / checkout.session.async_payment_failed: terminal states that release a reservation. */
   | { id: string; created: number; kind: "checkout_terminal"; session: string; state: "expired" | "async_payment_failed" }
   | { id: string; created: number; kind: "subscription_status"; subscription: string; customer?: string; status: SubscriptionStatus; cancel_at_period_end?: boolean; price_ids?: string[]; trial_missing_payment_method?: string; has_payment_method?: boolean;
@@ -390,7 +396,7 @@ type BillingEventBody =
   | { id: string; created: number; kind: "payment_rejected"; reason: string; session?: string; ref?: string | null; subscription?: string; customer?: string; amount?: number; currency?: string }
   | { id: string; created: number; kind: "ignored"; type: string };
 
-export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session" | "payment_rejected"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
+export type BillingResult = { duplicate: boolean; applied: string; delivery?: PendingKeyDelivery; rejected?: "launch_seats_full" | "currency_mismatch" | "trial_guard" | "not_server_session" | "payment_rejected" | "terms_not_accepted"; operator_action?: OperatorAction; operator_actions?: OperatorAction[]; duplicate_payment?: boolean; last_chance?: boolean };
 
 export const MAX_STRIPE_EVENT_IDS = 5000;
 
@@ -1718,6 +1724,17 @@ export class SubscriptionStore {
             }
             if (ss) ss.state = "completed";
             return { duplicate: false, applied: "checkout_already_active" };
+          }
+          // Julien 29/11 17h40: no key (and no seat) without the Terms accepted on the Stripe page. The webhook always sets
+          // terms_of_service (null when Stripe sent no consent); undefined = a direct call from older code / tests.
+          // ONE urgent human review per session / subscription, alerted once; no new charge, never an automatic refund; the
+          // pairing and the short reservation stay as they are so that a human can deliver the key by hand after acceptance.
+          if (TERMS_ACCEPTANCE_REQUIRED && ev.terms_of_service !== undefined && ev.terms_of_service !== "accepted") {
+            const before = (data.operator_actions ?? []).length;
+            const a = queueAction("review_terms_not_accepted", "terms_not_accepted", { subscription: ev.subscription, priority: "urgent", options: TERMS_NOT_ACCEPTED_OPTIONS });
+            const created = (data.operator_actions ?? []).length > before;
+            a.rejected_reason ??= `terms_of_service:${ev.terms_of_service ?? "absent"}`;
+            return { duplicate: false, applied: `terms_not_accepted:no_key${created ? "" : ":action_exists"}`, rejected: "terms_not_accepted", ...(created ? { operator_action: a } : {}) };
           }
           const refused = launchCheckoutRefused(p.plan_id, p, ss?.reservation_id ?? p.reservation_id);
           if (refused) return refused;

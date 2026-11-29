@@ -120,6 +120,23 @@ export const LAUNCH_SEAT_HOLD_DURING_CHECKOUT = true;
 export const STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES = Object.freeze({ min: 30, max: 24 * 60 });
 export const LAUNCH_CHECKOUT = Object.freeze({ expiresMinutes: 30, paymentMethodTypes: Object.freeze(["card"] as const) });
 /**
+ * Julien 29/11 17h40 (CGV case + VAT number validated; Sophie, relecture v2 (e)): every server Checkout Session requires the
+ * Terms checkbox (consent_collection[terms_of_service]=required) and collects the business VAT number
+ * (tax_id_collection[enabled]=true; with an existing customer, customer_update[name]=auto as Stripe requires).
+ * Stripe refuses consent_collection until the Terms URL is set in the Dashboard (public business details): Julien, by hand.
+ */
+export const CHECKOUT_CONSENT = Object.freeze({ termsOfService: "required" as const, taxIdCollection: true });
+/**
+ * checkout.session.completed without session.consent.terms_of_service === "accepted": NO key, no seat, the event is recorded,
+ * logged and ONE urgent human review is queued + alerted (per session / subscription). No new charge, never an automatic
+ * refund: the human contacts the customer (acceptance, then key by hand) or refunds / cancels by hand.
+ */
+export const TERMS_ACCEPTANCE_REQUIRED = true;
+export const TERMS_NOT_ACCEPTED_OPTIONS = Object.freeze([
+  "contact_customer_to_accept_terms_then_deliver_key_by_hand",
+  "refund_and_cancel_by_hand_if_customer_does_not_accept",
+] as const);
+/**
  * Arbitrages (b), (d) and recette point 3: a key is minted ONLY for a Checkout Session the server created (registered in
  * the store). Historic Payment Links, a fixed customer portal, an unknown client_reference_id: refused, no key; money
  * collected → human refund_and_cancel (never automatic); a trial → its subscription is cancelled before any charge.
@@ -170,6 +187,7 @@ export const LAUNCH_SEAT_HOLD_ON_TRIAL_CONVERSION = false;
 export const OPERATOR_QUEUE_OWNER_DEFAULT = "operator";
 export const OPERATOR_ACTION_DEADLINE_HOURS: Readonly<Record<string, number>> = Object.freeze({
   human_review_paid_without_seat: 4,
+  review_terms_not_accepted: 4,
   refund_and_cancel: 24,
   trial_end_seats_full: 48,
   trial_guard_violation: 4,

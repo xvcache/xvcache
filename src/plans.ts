@@ -225,8 +225,8 @@ function contextLine(o: Record<string, string | string[]>, context?: string): st
 
 
 /** Official short line without the launch €19 segment. Use only when a summary cannot carry the full condition; never display €19 without it. */
-export const LAUNCH_SEGMENT_EN = " · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption";
-export const LAUNCH_SEGMENT_FR = " · prix de lancement 19 € HT / mois pour l'Essentiel, réservé aux 50 premières organisations, tant que l'abonnement Essentiel reste actif sans interruption";
+export const LAUNCH_SEGMENT_EN = " · launch price €19 excl. VAT / month for Essentiel, within the limit of 50 places (one per organisation), for as long as the Essentiel subscription stays active without interruption";
+export const LAUNCH_SEGMENT_FR = " · prix de lancement 19 € HT / mois pour l'Essentiel, dans la limite de 50 places (une par organisation), tant que l'abonnement Essentiel reste actif sans interruption";
 export function priceDisplayForMessage(priceDisplay: string): string {
   if (priceDisplay.includes(LAUNCH_SEGMENT_EN)) return priceDisplay.replace(LAUNCH_SEGMENT_EN, "");
   if (priceDisplay.includes(LAUNCH_SEGMENT_FR)) return priceDisplay.replace(LAUNCH_SEGMENT_FR, "");

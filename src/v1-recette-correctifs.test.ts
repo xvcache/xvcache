@@ -65,6 +65,7 @@ function rawReal(name: string, patch: (e: any) => void = () => {}, keepId = fals
   assert.ok(e, `fixture ${name}`);
   if (!keepId) e.id = `${e.id}_t${++seq}`;
   e.created = Math.floor(Date.now() / 1000);
+  if (e.type === "checkout.session.completed" && e.data?.object && e.data.object.consent == null) { e.data.object.consent = { promotions: null, terms_of_service: "accepted" }; e.data.object.consent_collection = { payment_method_reuse_agreement: null, promotions: "none", terms_of_service: "required" }; } // lot CGV 29/11 : les sessions exigent l'acceptation des CGV (consent_collection) ; un test peut la retirer via patch
   patch(e);
   return e;
 }
