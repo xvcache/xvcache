@@ -118,7 +118,7 @@ async function upgrade(url: string, plan_id: string): Promise<Record<string, any
 }
 
 // ------------------------------------------------------------------------------------------------ paramètres envoyés à Stripe
-test("CGV 1 : chaque session Checkout exige la case CGV et collecte le n° de TVA ; customer_update[name]=auto seulement avec un client existant", () => {
+test("CGV 1 : chaque session Checkout exige la case CGV et collecte le n° de TVA ; customer_update[name]=auto et [address]=auto seulement avec un client existant", () => {
   assert.equal(CHECKOUT_CONSENT.termsOfService, "required");
   assert.equal(CHECKOUT_CONSENT.taxIdCollection, true);
   assert.equal(TERMS_ACCEPTANCE_REQUIRED, true);
@@ -136,10 +136,13 @@ test("CGV 1 : chaque session Checkout exige la case CGV et collecte le n° de TV
     assert.equal(r.form["consent_collection[terms_of_service]"], "required", label);
     assert.equal(r.form["tax_id_collection[enabled]"], "true", label);
     assert.equal(r.form["customer_update[name]"], withCustomer ? "auto" : undefined, label);
+    assert.equal(r.form["customer_update[address]"], withCustomer ? "auto" : undefined, label);
     assert.equal(r.form.customer, withCustomer ? "cus_existing" : undefined, label);
-    // Rien d'autre n'est demandé en plus (pas de promotions, pas d'adresse imposée).
+    assert.equal(r.form["allowed_payment_method_types[0]"], "card", label);
+    assert.equal(r.form["payment_method_types[0]"], undefined, label);
+    // Rien d'autre n'est demandé en plus (pas de promotions, pas de tax_id_collection[required]).
     assert.equal(Object.keys(r.form).filter((k) => k.startsWith("consent_collection")).length, 1, label);
-    assert.equal(Object.keys(r.form).some((k) => k.startsWith("customer_update[address]") || k.startsWith("tax_id_collection[required]")), false, label);
+    assert.equal(Object.keys(r.form).some((k) => k.startsWith("tax_id_collection[required]")), false, label);
     // C3 : sans locale (ni "auto"), le message d'acceptation est en anglais.
     assert.equal(r.form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en, label);
   }
@@ -168,7 +171,17 @@ test("CGV 2 : le corps HTTP réellement envoyé (fetch SIMULÉ, clé rk_test fac
   assert.equal(body.get("consent_collection[terms_of_service]"), "required");
   assert.equal(body.get("tax_id_collection[enabled]"), "true");
   assert.equal(body.get("customer_update[name]"), null);
+  assert.equal(body.get("customer_update[address]"), null);
+  assert.equal(body.get("allowed_payment_method_types[0]"), "card");
+  assert.equal(body.get("payment_method_types[0]"), null);
   assert.equal(body.get("custom_text[terms_of_service_acceptance][message]"), CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en);
+  sent.length = 0;
+  await api.createCheckoutSession({ plan_id: "launch", price_id: PRICE_LAUNCH, client_reference_id: "xvc_ref_http_cus", expires_at: 1_900_000_000,
+    customer: "cus_existing", metadata: { plan_id: "launch" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c" });
+  const bodyCus = new URLSearchParams(sent[0].body);
+  assert.equal(bodyCus.get("customer"), "cus_existing");
+  assert.equal(bodyCus.get("customer_update[name]"), "auto");
+  assert.equal(bodyCus.get("customer_update[address]"), "auto");
   sent.length = 0;
   await api.createCheckoutSession({ plan_id: "launch", price_id: PRICE_LAUNCH, client_reference_id: "xvc_ref_http_fr", expires_at: 1_900_000_000,
     locale: "fr", metadata: { plan_id: "launch" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c" });

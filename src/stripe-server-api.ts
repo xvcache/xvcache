@@ -166,7 +166,8 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
     success_url: p.success_url,
     cancel_url: p.cancel_url,
   };
-  LAUNCH_CHECKOUT.paymentMethodTypes.forEach((t, i) => { f[`payment_method_types[${i}]`] = t; });
+  // Recette 29/11/2026 (D1): Stripe rejects payment_method_types on Checkout Sessions; use allowed_payment_method_types.
+  LAUNCH_CHECKOUT.paymentMethodTypes.forEach((t, i) => { f[`allowed_payment_method_types[${i}]`] = t; });
   if (p.customer) f.customer = p.customer;
   if (p.locale) f.locale = p.locale;
   // Julien 29/11 17h40: mandatory Terms checkbox + business VAT number on every server session (trial checkouts too).
@@ -175,7 +176,11 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
   f["custom_text[terms_of_service_acceptance][message]"] = checkoutTermsAcceptanceMessage(p.locale);
   if (CHECKOUT_CONSENT.taxIdCollection) {
     f["tax_id_collection[enabled]"] = "true";
-    if (p.customer) f["customer_update[name]"] = "auto"; // Stripe: needed to save the collected tax ID on an existing customer
+    if (p.customer) {
+      // Recette 29/11/2026 (D2): name=auto is not enough; Stripe also requires address=auto to save the tax ID.
+      f["customer_update[name]"] = "auto";
+      f["customer_update[address]"] = "auto";
+    }
   }
   for (const [k, v] of Object.entries(p.metadata)) { f[`metadata[${k}]`] = v; f[`subscription_data[metadata][${k}]`] = v; }
   if (p.trial) {

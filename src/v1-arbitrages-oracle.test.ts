@@ -196,8 +196,9 @@ test("(a) server Checkout Session: card only, expires in 30 min (Stripe min), ti
     assert.ok(p.expires_at >= t0 + 30 * 60 && p.expires_at <= t0 + 31 * 60, "30 minutes");
     assert.ok(p.metadata.reservation_id);
     const form = checkoutSessionRequest(p).form;
-    assert.equal(form["payment_method_types[0]"], "card");
-    assert.equal(form["payment_method_types[1]"], undefined);
+    assert.equal(form["allowed_payment_method_types[0]"], "card");
+    assert.equal(form["allowed_payment_method_types[1]"], undefined);
+    assert.equal(form["payment_method_types[0]"], undefined);
     assert.equal(form.mode, "subscription");
     assert.equal(form["subscription_data[metadata][reservation_id]"], p.metadata.reservation_id);
     assert.deepEqual(await x.store.launchSeats(), { max: 2, held: 0, reserved: 1, available: 1, overflow: 0 });

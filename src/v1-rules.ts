@@ -122,7 +122,7 @@ export const LAUNCH_CHECKOUT = Object.freeze({ expiresMinutes: 30, paymentMethod
 /**
  * Julien 29/11 17h40 (CGV case + VAT number validated; Sophie, relecture v2 (e)): every server Checkout Session requires the
  * Terms checkbox (consent_collection[terms_of_service]=required) and collects the business VAT number
- * (tax_id_collection[enabled]=true; with an existing customer, customer_update[name]=auto as Stripe requires).
+ * (tax_id_collection[enabled]=true; with an existing customer, customer_update[name]=auto and customer_update[address]=auto as Stripe requires).
  * Stripe refuses consent_collection until the Terms URL is set in the Dashboard (public business details): Julien, by hand.
  */
 export const CHECKOUT_CONSENT = Object.freeze({ termsOfService: "required" as const, taxIdCollection: true });
