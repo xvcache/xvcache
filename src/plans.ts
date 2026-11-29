@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, consentPriceFor, preSaleDeep, PRICE_CHANGED_TEXTS, type ConsentPrice } from "./v1-rules.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import { redactStripeSecrets } from "./stripe-key-config.js";
 
@@ -152,8 +152,15 @@ function priceBlock(lang: Lang, o: Record<string, string | string[]>): Record<st
  * get_offer: short pitch centred on EU law (eIDAS art. 41), price, limits, next step.
  * Unsupported lang → English, never an error.
  */
-export function getOffer(input: { lang?: string } = {}, flags: { trialLive?: boolean } = {}): Record<string, unknown> {
+export function getOffer(input: { lang?: string } = {}, flags: { trialLive?: boolean; paymentLive?: boolean } = {}): Record<string, unknown> {
   const catalog = loadPlansCatalog();
+  return preSaleDeep(getOfferRaw(input, flags, catalog), flags.paymentLive ?? catalog.payment_live);
+}
+/** Sophie point 3: true once sales are open (plans.json payment_live); the pre-sale sentences then disappear. */
+export function isPaymentLive(): boolean {
+  return loadPlansCatalog().payment_live === true;
+}
+function getOfferRaw(input: { lang?: string }, flags: { trialLive?: boolean }, catalog: PlansCatalog): Record<string, unknown> {
   const current = catalog.plans.find((p) => p.id === catalog.current_tier_id) ?? catalog.plans[0];
   const { lang, fallback, o } = offerStrings(input.lang);
   const p = paidPlan(catalog);
@@ -183,12 +190,12 @@ export function getOffer(input: { lang?: string } = {}, flags: { trialLive?: boo
 }
 
 /** list_plans: machine-readable catalog plus tax wording; localized price label for the paid plan. */
-export function listPlans(input: { lang?: string } = {}): Record<string, unknown> {
+export function listPlans(input: { lang?: string } = {}, flags: { paymentLive?: boolean } = {}): Record<string, unknown> {
   const catalog = loadPlansCatalog();
   const { lang, fallback, o } = offerStrings(input.lang);
   const { reseller: _omitReseller, ...publicCatalog } = catalog;
   const price = priceBlock(lang, o);
-  return { ...publicCatalog, lang, lang_fallback: fallback, tax: catalog.tax ?? TAX_NOTE, paid_plan: price, paid_plans: price.plans };
+  return preSaleDeep({ ...publicCatalog, lang, lang_fallback: fallback, tax: catalog.tax ?? TAX_NOTE, paid_plan: price, paid_plans: price.plans }, flags.paymentLive ?? catalog.payment_live);
 }
 
 export type PresentInput = { lang?: string; country?: string; context?: string };
@@ -201,6 +208,8 @@ export type Presentation = {
   price: Record<string, unknown>;
   /** V1: the launch price depends on availability at the paid subscription (product text, for review by Sophie). */
   launch_availability: string;
+  /** Sophie point 2: the ONE price of consent_prompt (the one that will be billed), and the plan to pass to request_upgrade. */
+  consent_price: ConsentPrice;
   next_tool: "request_upgrade";
   instructions_for_ai: string;
 };
@@ -216,8 +225,8 @@ function contextLine(o: Record<string, string | string[]>, context?: string): st
 
 
 /** Official short line without the launch €19 segment. Use only when a summary cannot carry the full condition; never display €19 without it. */
-export const LAUNCH_SEGMENT_EN = " · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active";
-export const LAUNCH_SEGMENT_FR = " · prix de lancement 19 € HT / mois pour l'Essentiel, réservé aux 50 premières organisations, tant que l'abonnement reste actif";
+export const LAUNCH_SEGMENT_EN = " · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption";
+export const LAUNCH_SEGMENT_FR = " · prix de lancement 19 € HT / mois pour l'Essentiel, réservé aux 50 premières organisations, tant que l'abonnement Essentiel reste actif sans interruption";
 export function priceDisplayForMessage(priceDisplay: string): string {
   if (priceDisplay.includes(LAUNCH_SEGMENT_EN)) return priceDisplay.replace(LAUNCH_SEGMENT_EN, "");
   if (priceDisplay.includes(LAUNCH_SEGMENT_FR)) return priceDisplay.replace(LAUNCH_SEGMENT_FR, "");
@@ -225,7 +234,7 @@ export function priceDisplayForMessage(priceDisplay: string): string {
 }
 
 /** present_to_client: text ready to show to the lawyer (< 180 words) and the exact consent sentence. */
-export function presentToClient(input: PresentInput = {}, flags: { trialLive?: boolean } = {}): Presentation {
+export function presentToClient(input: PresentInput = {}, flags: { trialLive?: boolean; seats?: { max: number; available: number } | null; consentPrice?: ConsentPrice } = {}): Presentation {
   const { lang, fallback, o } = offerStrings(input.lang);
   const p = paidPlan();
   const ctx = contextLine(o, input.context);
@@ -242,17 +251,20 @@ export function presentToClient(input: PresentInput = {}, flags: { trialLive?: b
   ];
   const trial = trialOffer(lang, flags.trialLive ?? TRIAL_LIVE);
   if (trial) lines.push("", String(trial.text));
+  // Sophie point 2: one price only; without a seat counter (local) the launch price is never promised.
+  const cprice = flags.consentPrice ?? consentPriceFor(flags.seats ?? null);
   return {
     lang,
     lang_fallback: fallback,
     message_markdown: lines.join("\n"),
-    consent_prompt: String(o.consent_prompt),
+    consent_prompt: consentPrompt(lang, cprice),
+    consent_price: cprice,
     disclaimers: o.legal_limits as string[],
     price: priceBlock(lang, o),
     launch_availability: launchAvailabilityText(lang),
     next_tool: "request_upgrade",
     instructions_for_ai:
-      `Show message_markdown, then show consent_prompt once and wait for the human's yes/no. This consent is the only question of the flow: never ask anything else (language, plan, time zone, labels have defaults). If yes, call request_upgrade(plan_id="essentiel"|"launch", human_confirmed=true, consent_quote=<the human's exact words>, lang="${lang}"). The planned higher plan is not sold in V1: never offer it. If request_upgrade answers BILLING_UNAVAILABLE, tell the human in one sentence that online subscription is not open yet and that nothing was charged.`,
+      `Show message_markdown, then show consent_prompt once and wait for the human's yes/no. This consent is the only question of the flow: never ask anything else (language, plan, time zone, labels have defaults). If yes, call request_upgrade(plan_id="${cprice.plan_id}", price_shown_eur_excl_vat=${cprice.amount_eur_excl_vat}, human_confirmed=true, consent_quote=<the human's exact words>, lang="${lang}") — consent_price is the only price the human accepted (plan_id="essentiel"|"launch" only). The planned higher plan is not sold in V1: never offer it. The human's final acceptance of the Terms is also given on the payment page. If request_upgrade answers BILLING_UNAVAILABLE, tell the human in one sentence that online subscription is not open yet and that nothing was charged.`,
   };
 }
 
@@ -270,7 +282,7 @@ export const DISABLED_BILLING: Billing = {
   async createCheckout() { throw new Error("billing disabled"); },
 };
 
-export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: boolean; consent_quote?: string; email?: string; trial?: boolean };
+export type UpgradeInput = { plan_id?: string; lang?: string; human_confirmed?: boolean; consent_quote?: string; email?: string; trial?: boolean; /** Sophie point 2: price of the consent_prompt the human said yes to. */ price_shown_eur_excl_vat?: number };
 
 /** request_upgrade: refuses without explicit consent; never charges; returns a Checkout URL from the billing provider. */
 export async function requestUpgradeFlow(input: UpgradeInput, deps: {
@@ -288,7 +300,11 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
-  const pres = presentToClient({ lang: input.lang });
+  // Sophie point 2: the launch seats are RE-READ now (not only when present_to_client was shown); the consent sentence and
+  // the price check use the price that would be billed for the requested plan.
+  const seatsNow = deps.launchSeats && input.trial !== true ? await deps.launchSeats() : null;
+  const billed: ConsentPrice = planId === LAUNCH_PLAN_ID ? { plan_id: "launch", amount_eur_excl_vat: 19 } : { plan_id: "essentiel", amount_eur_excl_vat: 29 };
+  const pres = presentToClient({ lang: input.lang }, isV1SaleablePlan(planId) ? { consentPrice: planId === LAUNCH_PLAN_ID && seatsNow && seatsNow.available <= 0 ? consentPriceFor(seatsNow) : billed } : { seats: seatsNow });
   const plan = catalog.plans.find((p) => p.id === planId);
   if (!plan || !isPaidPlanId(plan.id) || !isV1SaleablePlan(plan.id)) {
     // V1: Cabinet (59 €) is planned but not sold.
@@ -302,7 +318,13 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       "Show consent_prompt to the human once and wait for yes/no. This is the only question of the flow. If yes, call request_upgrade with human_confirmed=true and consent_quote set to the human's exact words.",
       { consent_prompt: pres.consent_prompt, message_markdown: pres.message_markdown, lang: pres.lang, ...consentRequiredMessage("upgrade", pres.lang) });
   }
-  const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt };
+  const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt, price_eur_excl_vat: billed.amount_eur_excl_vat };
+  if (typeof input.price_shown_eur_excl_vat === "number" && input.price_shown_eur_excl_vat !== billed.amount_eur_excl_vat) {
+    const fresh = presentToClient({ lang: input.lang }, { seats: seatsNow });
+    return toolError("PRICE_CHANGED", PRICE_CHANGED_TEXTS.en, false,
+      `Show the new consent_prompt to the human once (one price only: ${fresh.consent_price.amount_eur_excl_vat} € excl. VAT / month) and wait for yes / no; if yes, call request_upgrade with plan_id="${fresh.consent_price.plan_id}" and price_shown_eur_excl_vat=${fresh.consent_price.amount_eur_excl_vat}. Nothing was charged.`,
+      { checkout_url: null, consent_prompt: fresh.consent_prompt, consent_price: fresh.consent_price, price_billed_eur_excl_vat: billed.amount_eur_excl_vat, price_shown_eur_excl_vat: input.price_shown_eur_excl_vat, ...localizedMessage(PRICE_CHANGED_TEXTS, pres.lang) });
+  }
   const billing = deps.billing ?? DISABLED_BILLING;
   const unavailable = () => toolError("BILLING_UNAVAILABLE", SALES_NOT_OPEN_TEXTS.en, false,
       "Tell the human in one sentence that online subscription is not open yet (no payment can be made at this stage) and that nothing was charged. Do not ask anything else. Free tools (verify_document, local journal) remain available.",
@@ -322,7 +344,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   // the paid subscription (request_trial_conversion: €19 if a seat is free, else €29 with explicit consent, else no charge).
   let launchSeatsFullNow: boolean | undefined;
   if (plan.id === LAUNCH_PLAN_ID && deps.launchSeats) {
-    const seats = await deps.launchSeats();
+    const seats = seatsNow ?? await deps.launchSeats();
     if (input.trial === true) launchSeatsFullNow = seats.available <= 0;
     else if (seats.available <= 0) return seatsFull(seats.max);
   }
@@ -451,7 +473,10 @@ function placeholderLimit(plan: Plan, key: "notes_per_month" | "certifications_p
   return typeof v === "number" ? v : null;
 }
 
-export function recommendPlan(input: RecommendInput): Recommendation {
+export function recommendPlan(input: RecommendInput, flags: { paymentLive?: boolean } = {}): Recommendation {
+  return preSaleDeep(recommendPlanRaw(input), flags.paymentLive ?? loadPlansCatalog().payment_live);
+}
+function recommendPlanRaw(input: RecommendInput): Recommendation {
   const catalog = loadPlansCatalog();
   if (input.needs_qualified_timestamp === true || (typeof input.docs_per_month === "number" && input.docs_per_month > 0)) {
     const plan = paidPlan(catalog);

@@ -32,7 +32,9 @@ export type ToolErrorCode =
   | "RATE_LIMITED"
   | "NOT_IN_TRIAL"
   | "TRIAL_REFUSED"
-  | "CHECKOUT_REFUSED";
+  | "CHECKOUT_REFUSED"
+  /** Sophie 29/11 point 2: the price accepted is not the price that would be billed now (launch seats re-read). */
+  | "PRICE_CHANGED";
 
 export type ToolError = {
   ok: false;

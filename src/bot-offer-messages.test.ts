@@ -24,7 +24,9 @@ import { loadLocale } from "./i18n.js";
 import {
   offerNoticeTexts, offerNotice, upgradeTexts, upgradeFields, trialContinueTexts, howToSubscribeSteps, SERVER_INSTRUCTIONS, SERVER_DESCRIPTIONS,
   CABINET_PLANNED_TEXTS, SUBSCRIPTION_PAGE_URL, OFFER_TEXT_STATUS, type OfferNoticeContext, type OfferServer,
+  OFFER_NOTICE_ON_VERIFY, TERMS_URL, PRIVACY_URL, consentPrompt, consentPriceFor, preSale, preSaleDeep, PRE_SALE_SENTENCES,
 } from "./v1-rules.js";
+import { isPaymentLive } from "./plans.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORBIDDEN_NAME = /certigna|dhimyotis/i;
@@ -78,8 +80,10 @@ function allNoticeVariants(): string[] {
 
 test("offer line: live counter X from the store (FR « encore 12 places de lancement », EN « 12 launch places left »), with the subscription link", () => {
   const t = offerNoticeTexts({ server: "hosted", context: "unqualified_proof", seats: { max: 50, available: 12 }, url: URL_T });
-  assert.equal(t.fr, `Preuve non qualifiée eIDAS ; version qualifiée : Essentiel 19 € HT / mois, encore 12 places de lancement (29 € HT / mois une fois ces places prises). Cabinet 59 € HT / mois : prévu, pas encore en vente. Souscrire : ${URL_T} (ou demandez à votre assistant d'appeler present_to_client).`);
-  assert.equal(t.en, `Non-qualified eIDAS proof; qualified version: Essentiel €19 excl. VAT / month, 12 launch places left (€29 excl. VAT / month once they are taken). Cabinet €59 excl. VAT / month: planned, not on sale yet. Subscribe: ${URL_T} (or ask your assistant to call present_to_client).`);
+  // Sophie 29/11 points 1, 4, 5: « preuve fondée sur un horodatage qualifié eIDAS, une fois par jour », « réservée aux professionnels »,
+  // « non qualifiée au sens d'eIDAS » (hosted: no FreeTSA mention, the hosted service never uses FreeTSA).
+  assert.equal(t.fr, `Preuve non qualifiée au sens d'eIDAS ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT / mois, encore 12 places de lancement (29 € HT / mois une fois ces places prises). Cabinet 59 € HT / mois : prévu, pas encore en vente. Souscrire : ${URL_T} (ou demandez à votre assistant d'appeler present_to_client).`);
+  assert.equal(t.en, `Non-qualified proof under eIDAS; proof based on a qualified eIDAS timestamp, once a day: Essentiel, professionals only, €19 excl. VAT / month, 12 launch places left (€29 excl. VAT / month once they are taken). Cabinet €59 excl. VAT / month: planned, not on sale yet. Subscribe: ${URL_T} (or ask your assistant to call present_to_client).`);
   const one = offerNoticeTexts({ server: "hosted", context: "offer", seats: { max: 50, available: 1 }, url: null });
   assert.match(one.fr, /encore 1 place de lancement/);
   assert.match(one.en, /1 launch place left/);
@@ -89,8 +93,10 @@ test("offer line: X = 0 → no €19 shown as available, Essentiel €29 and « 
   const t = offerNoticeTexts({ server: "hosted", context: "offer", seats: { max: 50, available: 0 }, url: null });
   assert.doesNotMatch(t.fr, /19 €/);
   assert.doesNotMatch(t.en, /€19/);
-  assert.match(t.fr, /Essentiel 29 € HT \/ mois \(les 50 places de lancement sont prises\)/);
-  assert.match(t.en, /Essentiel €29 excl\. VAT \/ month \(the 50 launch places are taken\)/);
+  assert.match(t.fr, /Essentiel, réservée aux professionnels, 29 € HT \/ mois \(les 50 places de lancement sont prises\)/);
+  assert.match(t.en, /Essentiel, professionals only, €29 excl\. VAT \/ month \(the 50 launch places are taken\)/);
+  assert.match(t.fr, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; /);
+  assert.match(t.en, /^Free version: non-qualified proof under eIDAS \(FreeTSA timestamp\); /);
   const u = upgradeTexts("hosted", { max: 50, available: 0 }, null);
   assert.doesNotMatch(u.fr + u.en, /19 €|€19/);
 });
@@ -102,7 +108,8 @@ test("offer line without store (local): no invented X — « dans la limite des 
     assert.match(t.en, /within the 50 launch places/);
     assert.doesNotMatch(t.fr, /encore \d+ places?/);
     assert.doesNotMatch(t.en, /\d+ launch places? left/);
-    assert.match(t.fr, /^Preuve non qualifiée eIDAS ; version qualifiée \(service hébergé\) :/);
+    assert.match(t.fr, /^Preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels,/);
+    assert.match(t.en, /^Non-qualified proof under eIDAS \(FreeTSA timestamp\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only,/);
     assert.match(t.fr, /https:\/\/mcp\.xvcache\.com\/mcp/);
     const n = offerNotice({ server: "local", context: "unqualified_proof", seats: seats as any, lang: "fr" });
     assert.equal(n.launch_seats_available, null);
@@ -208,9 +215,10 @@ test("hosted initialize: instructions (FR + EN) and server description distingui
   try {
     const c = await connect(srv.url);
     const ins = c.getInstructions() ?? "";
-    assert.match(ins, /^FR — Offre gratuite : preuve non qualifiée eIDAS/);
-    assert.match(ins, /EN — Free offer: non-qualified eIDAS proof/);
-    assert.match(ins, /Essentiel, horodatage qualifié eIDAS, 19 € HT \/ mois tant qu'il reste des places de lancement \(50 au total\), sinon 29 € HT \/ mois/);
+    assert.match(ins, /^FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\)/);
+    assert.match(ins, /EN — Free offer: non-qualified proof under eIDAS \(FreeTSA timestamp\)/);
+    assert.match(ins, /Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(.*jusqu'à preuve contraire.*\), 19 € HT \/ mois tant qu'il reste des places de lancement \(50 au total\), sinon 29 € HT \/ mois/);
+    assert.match(ins, /Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day \(.*unless proven otherwise.*\), €19 excl\. VAT/);
     assert.match(ins, /verify_document\) are free, no key/);
     assert.match(ins, /Cabinet 59 € HT \/ mois : prévu, pas encore en vente/);
     assert.match(ins, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet/);
@@ -222,7 +230,7 @@ test("hosted initialize: instructions (FR + EN) and server description distingui
     const v = c.getServerVersion();
     assert.equal(v?.name, "xvcache-remote");
     assert.match(String(v?.description), /free/i);
-    assert.match(String(v?.description), /paid Essentiel/);
+    assert.match(String(v?.description), /paid Essentiel plan \(professionals only\): proofs based on a qualified eIDAS timestamp, once a day/);
     const tools = (await c.listTools()).tools;
     for (const t of tools) {
       assert.doesNotMatch(t.description ?? "", FORBIDDEN_NAME, t.name);
@@ -240,7 +248,7 @@ test("hosted free responses carry offer_notice with the live counter X (get_offe
     for (const [name, args] of [["get_offer", {}], ["list_plans", {}], ["recommend_plan", { needs_qualified_timestamp: true }], ["present_to_client", {}]] as const) {
       const fr = body(await c.callTool({ name, arguments: { ...args, lang: "fr" } }));
       assert.equal(fr.offer_notice?.text_lang, "fr", name);
-      assert.match(fr.offer_notice.text_localized, /^Version gratuite : preuve non qualifiée eIDAS ; version qualifiée : Essentiel 19 € HT \/ mois, encore 12 places de lancement/, name);
+      assert.match(fr.offer_notice.text_localized, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT \/ mois, encore 12 places de lancement/, name);
       assert.equal(fr.offer_notice.launch_seats_available, 12, name);
       assert.equal(fr.offer_notice.subscription_url, null, name);
       const en = body(await c.callTool({ name, arguments: { ...args, lang: "en" } }));
@@ -254,14 +262,14 @@ test("hosted free responses carry offer_notice with the live counter X (get_offe
     const cert = body(await paid.callTool({ name: "certify_document", arguments: { sha256: h, lang: "fr" } }));
     assert.equal(cert.ok, true);
     assert.equal(cert.offer_notice, undefined, "a paid response does not carry the acquisition line");
-    assert.doesNotMatch(JSON.stringify(cert), /encore 12 places|Version qualifiée : Essentiel 19/);
+    assert.doesNotMatch(JSON.stringify(cert), /encore 12 places|Essentiel, réservée aux professionnels, 19/);
     const pid = cert.results[0].proof_id;
     await new Promise((r) => setTimeout(r, 300));
     for (const name of ["verify_document", "verify_proof"]) {
       const v = body(await c.callTool({ name, arguments: { sha256: h, proof_id: pid, lang: "fr" } }));
       assert.ok(v.offer_notice, name);
-      if (v.qualified === true) assert.match(v.offer_notice.text_localized, /^Vérification gratuite ; version qualifiée/, name);
-      else assert.match(v.offer_notice.text_localized, /^Preuve non qualifiée eIDAS ; version qualifiée/, name);
+      if (v.qualified === true) assert.match(v.offer_notice.text_localized, /^Vérification gratuite ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels/, name);
+      else assert.match(v.offer_notice.text_localized, /^Preuve non qualifiée au sens d'eIDAS ; preuve fondée sur un horodatage qualifié eIDAS/, name);
       assert.match(v.offer_notice.text_localized, /encore 12 places de lancement/);
     }
     await c.close(); await paid.close();
@@ -284,10 +292,11 @@ test("hosted PAYMENT_REQUIRED (free limit: no proof without a key): link or step
       assert.match(b.next_action, /upgrade_localized/, name);
       assert.match(b.next_action, /BILLING_UNAVAILABLE/, name);
       if ((args as any).lang === "fr") {
-        assert.equal(b.upgrade_localized, "Pour obtenir une preuve qualifiée eIDAS, souscrivez à l'offre Essentiel (19 € HT / mois, encore 12 places de lancement ; ensuite 29 € HT / mois). Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire, demandez à votre assistant de lancer present_to_client. La vérification (verify_document) reste gratuite.", name);
+        assert.equal(b.upgrade_localized, "Pour obtenir une preuve fondée sur un horodatage qualifié eIDAS (une fois par jour), souscrivez à l'offre Essentiel, réservée aux professionnels (19 € HT / mois, encore 12 places de lancement ; ensuite 29 € HT / mois). Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire, demandez à votre assistant de lancer present_to_client. La vérification (verify_document) reste gratuite.", name);
         assert.equal(b.message_localized, "Cet outil nécessite un abonnement XVcache (clé d'accès).", name);
       }
-      assert.match(b.upgrade_en, /^To obtain a qualified eIDAS proof, subscribe to the Essentiel plan \(€19 excl\. VAT \/ month, 12 launch places left; then €29/, name);
+      assert.match(b.upgrade_en, /^To obtain a proof based on a qualified eIDAS timestamp \(once a day\), subscribe to the Essentiel plan, professionals only \(€19 excl\. VAT \/ month, 12 launch places left; then €29/, name);
+      assert.doesNotMatch(b.upgrade_en + b.upgrade_localized, /preuve qualifiée eIDAS|qualified eIDAS proof/, name);
       assert.doesNotMatch(JSON.stringify(b), FORBIDDEN_NAME);
     }
     await c.close();
@@ -320,8 +329,9 @@ test("hosted end of trial (TRIAL_EXPIRED): subscription logic instead of « writ
     const r = await c.callTool({ name: "certify_document", arguments: { sha256: sha("après"), lang: "fr" } });
     const e = body(r);
     assert.equal(e.code, "TRIAL_EXPIRED");
-    assert.equal(e.message_localized, "L'essai gratuit de 14 jours est terminé. Cette clé ne permet plus d'horodater. Les preuves déjà émises restent vérifiables gratuitement (verify_document), et leurs rapports PDF restent téléchargeables pendant 90 jours. Pour continuer, souscrivez à l'offre Essentiel 19 € HT / mois, encore 12 places de lancement (29 € HT / mois une fois ces places prises) : demandez à votre assistant de lancer present_to_client.");
-    assert.match(e.message_en, /To continue, subscribe to the Essentiel €19 excl\. VAT \/ month, 12 launch places left .* plan: ask your assistant to run present_to_client\.$/);
+    assert.equal(e.message_localized, "L'essai gratuit de 14 jours est terminé. Cette clé ne permet plus d'horodater. Les preuves déjà émises restent vérifiables gratuitement (verify_document), et leurs rapports PDF restent téléchargeables pendant 90 jours. Pour continuer, souscrivez à l'offre Essentiel (réservée aux professionnels) : 19 € HT / mois, encore 12 places de lancement (ensuite 29 € HT / mois) ; demandez à votre assistant de lancer present_to_client.");
+    // Sophie 29/11 point 7, word for word
+    assert.ok(String(e.message_en).endsWith("To continue, subscribe to the Essentiel plan (professionals only): €19 excl. VAT / month, 12 launch places left (then €29 excl. VAT / month); ask your assistant to run present_to_client."), e.message_en);
     assert.doesNotMatch(e.message_localized + e.message_en, /contact@xvcache\.com/);
     assert.equal(e.next_tool, "present_to_client");
     assert.ok(Array.isArray(e.how_to_subscribe) && e.how_to_subscribe.length >= 3);
@@ -356,15 +366,18 @@ test("local initialize + free responses: instructions FR/EN (free FreeTSA non-qu
     await c.connect(transport);
     const ins = c.getInstructions() ?? "";
     assert.match(ins, /^FR — Serveur local XVcache, gratuit et sans plafond/);
-    assert.match(ins, /preuves non qualifiées eIDAS/);
+    assert.match(ins, /preuves non qualifiées au sens d'eIDAS \(horodatage FreeTSA\)/);
+    // Sophie 29/11 point 6
+    assert.match(ins, /et que le jeton le prouve ; XVcache ne fournit pas ce compte\./);
+    assert.match(ins, /and the token proves it; XVcache does not provide that account\./);
     assert.match(ins, /EN — Local XVcache server, free and uncapped/);
-    assert.match(ins, /Version qualifiée : le service hébergé XVcache \(https:\/\/mcp\.xvcache\.com\/mcp\), offre Essentiel/);
+    assert.match(ins, /Version payante : le service hébergé XVcache \(https:\/\/mcp\.xvcache\.com\/mcp\), offre Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour/);
     assert.match(ins, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet/);
     assert.doesNotMatch(ins, FORBIDDEN_NAME);
     assertCabinetPlanned(ins, "local instructions");
     const v = c.getServerVersion();
     assert.equal(v?.name, "xvcache-mcp");
-    assert.match(String(v?.description), /free journal and non-qualified/);
+    assert.match(String(v?.description), /free journal and non-qualified proofs under eIDAS \(FreeTSA timestamp\)/);
     for (const t of (await c.listTools()).tools) {
       assert.doesNotMatch(t.description ?? "", FORBIDDEN_NAME, t.name);
       assertNotOnSaleOnlyForCabinet(t.description ?? "", `local ${t.name}`);
@@ -372,17 +385,17 @@ test("local initialize + free responses: instructions FR/EN (free FreeTSA non-qu
     }
     for (const name of ["get_offer", "list_plans", "recommend_plan", "present_to_client"]) {
       const b = body(await c.callTool({ name, arguments: { lang: "fr" } }));
-      assert.match(b.offer_notice?.text_localized ?? "", /^Version gratuite : preuve non qualifiée eIDAS ; version qualifiée \(service hébergé\) : Essentiel 19 € HT \/ mois dans la limite des 50 places de lancement/, name);
+      assert.match(b.offer_notice?.text_localized ?? "", /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels, 19 € HT \/ mois dans la limite des 50 places de lancement/, name);
       assert.equal(b.offer_notice.launch_seats_available, null, `${name}: no invented counter`);
       assert.doesNotMatch(b.offer_notice.text_localized, /encore \d+ places?/);
     }
     const cert = body(await c.callTool({ name: "certify_document", arguments: { path: "Memo.md", lang: "en" } }));
     assert.equal(cert.ok, true, JSON.stringify(cert));
     assert.equal(cert.qualified, false);
-    assert.match(cert.offer_notice.text_localized, /^Non-qualified eIDAS proof; qualified version \(hosted service\): Essentiel €19 excl\. VAT \/ month within the 50 launch places/);
+    assert.match(cert.offer_notice.text_localized, /^Non-qualified proof under eIDAS \(FreeTSA timestamp\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only, €19 excl\. VAT \/ month within the 50 launch places/);
     assert.equal(cert.offer_notice.launch_seats_available, null);
     const note = body(await c.callTool({ name: "certify_note", arguments: { path: "Memo.md", lang: "fr" } }));
-    if (note.ok && note.proof?.tsa?.qualified !== true) assert.match(note.offer_notice?.text_localized ?? "", /^Preuve non qualifiée eIDAS/);
+    if (note.ok && note.proof?.tsa?.qualified !== true) assert.match(note.offer_notice?.text_localized ?? "", /^Preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\)/);
     const up = await c.callTool({ name: "request_upgrade", arguments: { human_confirmed: true, consent_quote: "oui", lang: "fr" } });
     assert.equal(body(up).code, "BILLING_UNAVAILABLE", "the local server still sells nothing");
   } finally {
@@ -399,4 +412,137 @@ test("upgradeFields: localized limit sentence + steps, FR / EN, local variant po
   assert.match(String(f.upgrade_localized), /dans la limite des 50 places de lancement/);
   assert.equal(f.launch_seats_available, null);
   assert.equal(upgradeFields("hosted", "it", { max: 50, available: 3 }, null).upgrade_lang, "en");
+});
+
+// ─── Relecture Sophie 29/11/2026 (2026-11-29-relecture-textes-offre-bots.md) ────────────────────────────────────────
+
+const PRE_SALE_RE = /démonstration|demonstration|No payment can be made/;
+const OVERPROMISE_RE = /preuve qualifiée eIDAS|qualified eIDAS proof|horodatages électroniques qualifiés|timestamps are qualified|horodatages qualifiés eIDAS|Qualified eIDAS timestamps issued|uses qualified eIDAS timestamps|version qualifiée|qualified version/i;
+
+function publicTexts(): string[] {
+  const out: string[] = [];
+  for (const lang of ["fr", "en"]) {
+    out.push(...strings(loadLocale(lang).offer));
+    out.push(...strings([getOffer({ lang }), listPlans({ lang }), recommendPlan({ needs_qualified_timestamp: true, lang }), presentToClient({ lang }, { seats: { max: 50, available: 12 } })]));
+  }
+  const cat = loadPlansCatalog();
+  out.push(...strings([cat.notice, (cat as any).price_line, (cat as any).price_line_fr, (cat as any).price_details, (cat as any).price_details_fr,
+    cat.plans.filter((p) => ["essentiel", "launch", "cabinet"].includes(p.id)).map((p) => p.includes)]));
+  out.push(...allNoticeVariants(), SERVER_INSTRUCTIONS.hosted, SERVER_INSTRUCTIONS.local, SERVER_DESCRIPTIONS.hosted, SERVER_DESCRIPTIONS.local);
+  out.push(JSON.parse(readFileSync(path.join(ROOT, "server.json"), "utf8")).description);
+  return out;
+}
+
+test("Sophie point 1: no text promises a qualified timestamp per document; « preuve fondée sur un horodatage qualifié eIDAS », once a day, « jusqu'à preuve contraire »", () => {
+  for (const t of publicTexts()) assert.doesNotMatch(t, OVERPROMISE_RE, t);
+  for (const lang of ["fr", "en"] as const) {
+    const o = getOffer({ lang }) as Record<string, any>;
+    if (lang === "fr") {
+      assert.match(o.pitch, /vos empreintes sont rattachées, une fois par jour, à un horodatage électronique qualifié émis par un prestataire de services de confiance qualifié inscrit sur la liste de confiance française\. La date présumée est celle de ce jeton, pas celle de l'envoi ; le rattachement de votre empreinte au jeton \(preuve de Merkle\) est calculé par XVcache, qui n'est pas lui-même prestataire qualifié\./);
+      assert.match(o.pitch, /Selon l'art\. 41, § 2 du règlement eIDAS, sa date et l'intégrité des données sont présumées jusqu'à preuve contraire/);
+      assert.match(o.includes[0], /une fois par jour.*jusqu'à preuve contraire/);
+      assert.match(presentToClient({ lang }).message_markdown, /présume, jusqu'à preuve contraire/);
+    } else {
+      assert.match(o.pitch, /your fingerprints are bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list\. The presumed date is that of this token, not of submission; the link from your fingerprint to the token \(Merkle proof\) is computed by XVcache, which is not itself a qualified trust service provider\./);
+      assert.match(o.pitch, /presumed unless proven otherwise/);
+      assert.match(o.includes[0], /once a day.*unless proven otherwise/);
+    }
+    assert.equal((o.pitch.match(/prestataire qualifié\.|qualified trust service provider\./g) ?? []).length, 1, "« not itself a qualified provider » said once");
+  }
+  for (const t of allNoticeVariants()) if (/Essentiel/.test(t)) assert.match(t, /preuve fondée sur un horodatage qualifié eIDAS, une fois par jour|proofs? based on a qualified eIDAS timestamp, once a day|horodatage qualifié eIDAS \(une fois par jour\)|qualified eIDAS timestamp \(once a day\)|Pour continuer|To continue/, t);
+});
+
+test("Sophie point 2: consent sentence word for word, ONE price = the billed one (19 € with a launch seat, else 29 €), links null until the URLs exist", () => {
+  assert.equal(TERMS_URL, null);
+  assert.equal(PRIVACY_URL, null);
+  assert.equal(consentPrompt("fr", { plan_id: "launch", amount_eur_excl_vat: 19 }),
+    "Voulez-vous souscrire à XVcache Coffre horodaté, offre Essentiel, édité par RENO'LINE SARL et réservé aux professionnels, au prix de 19 € HT par mois, prix de lancement garanti tant que l'abonnement Essentiel reste actif sans interruption (TVA selon votre pays ; autoliquidation pour les entreprises de l'UE avec un numéro de TVA valide), sans engagement, résiliable à tout moment depuis le portail client avec effet à la fin du mois payé ? En répondant oui, vous confirmez agir pour les besoins de votre activité professionnelle et accepter les CGV et la politique de confidentialité. (oui / non)");
+  assert.equal(consentPrompt("en", { plan_id: "essentiel", amount_eur_excl_vat: 29 }),
+    "Do you want to subscribe to XVcache Coffre horodaté, Essentiel plan, published by RENO'LINE SARL and reserved for professionals, at €29 excl. VAT per month (VAT according to your country; reverse charge for EU businesses with a valid VAT number), no commitment, cancellable at any time from the customer portal, effective at the end of the paid month? By answering yes, you confirm you are acting for your business and accept the Terms and the privacy policy. (yes / no)");
+  assert.match(consentPrompt("fr", { plan_id: "essentiel", amount_eur_excl_vat: 29 }, { terms: "https://t.example/cgv", privacy: "https://t.example/conf" }),
+    /accepter les CGV \(https:\/\/t\.example\/cgv\) et la politique de confidentialité \(https:\/\/t\.example\/conf\)\./);
+  assert.deepEqual(consentPriceFor({ max: 50, available: 1 }), { plan_id: "launch", amount_eur_excl_vat: 19 });
+  assert.deepEqual(consentPriceFor({ max: 50, available: 0 }), { plan_id: "essentiel", amount_eur_excl_vat: 29 });
+  assert.deepEqual(consentPriceFor(null), { plan_id: "essentiel", amount_eur_excl_vat: 29 }, "unknown counter: the launch price is never promised");
+});
+
+test("Sophie point 2: request_upgrade re-reads the launch seats at call time; the consent shows the billed price; a stale accepted price → PRICE_CHANGED, nothing charged", async () => {
+  let available = 12; let reads = 0;
+  const launchSeats = async () => { reads++; return { max: 50, held: 50 - available, available }; };
+  const p = presentToClient({ lang: "fr" }, { seats: await launchSeats() });
+  assert.deepEqual(p.consent_price, { plan_id: "launch", amount_eur_excl_vat: 19 });
+  reads = 0;
+  const ask = await requestUpgradeFlow({ plan_id: "launch", lang: "fr" }, { launchSeats });
+  assert.equal(ask.code, "CONSENT_REQUIRED");
+  assert.ok(reads >= 1, "seats re-read at request_upgrade time");
+  assert.match(String(ask.consent_prompt), /au prix de 19 € HT par mois, prix de lancement/);
+  available = 0; // the last seat went between the question and the yes
+  const stale = await requestUpgradeFlow({ plan_id: "essentiel", price_shown_eur_excl_vat: 19, human_confirmed: true, consent_quote: "oui", lang: "fr" },
+    { launchSeats, billing: { live: true, async createCheckout() { throw new Error("must not be called"); } } });
+  assert.equal(stale.code, "PRICE_CHANGED");
+  assert.equal(stale.checkout_url, null);
+  assert.match(String(stale.consent_prompt), /au prix de 29 € HT par mois \(/);
+  assert.doesNotMatch(String(stale.consent_prompt), /19 €/);
+  assert.match(String(stale.message_localized), /Rien n'a été prélevé/);
+  const ask0 = await requestUpgradeFlow({ plan_id: "essentiel", lang: "en" }, { launchSeats });
+  assert.match(String(ask0.consent_prompt), /at €29 excl\. VAT per month \(/);
+});
+
+test("Sophie point 2 (hosted): present_to_client consent reads the live counter — 12 seats → €19 only, 0 seats → €29 only", async () => {
+  for (const [available, re, plan] of [[12, /at €19 excl\. VAT per month, launch price/, "launch"], [0, /at €29 excl\. VAT per month \(/, "essentiel"]] as const) {
+    const { srv } = await setup(`consent${available}`, { available });
+    try {
+      const c = await connect(srv.url);
+      const b = body(await c.callTool({ name: "present_to_client", arguments: { lang: "en" } }));
+      assert.match(b.consent_prompt, re);
+      assert.equal((b.consent_prompt.match(/€\d+/g) ?? []).length, 1);
+      assert.equal(b.consent_price.plan_id, plan);
+      await c.close();
+    } finally { await srv.close(); }
+  }
+});
+
+test("Sophie point 3: « démonstration au 23/11 » and « No payment can be made » disappear when payment_live becomes true, and not before", async () => {
+  assert.equal(loadPlansCatalog().payment_live, false);
+  assert.equal(isPaymentLive(), false);
+  for (const lang of ["fr", "en"]) {
+    const closed = JSON.stringify([getOffer({ lang }), listPlans({ lang }), recommendPlan({ needs_qualified_timestamp: true, lang })]);
+    assert.match(closed, PRE_SALE_RE, `${lang}: while payment_live is false the sentences stay`);
+    const open = JSON.stringify([getOffer({ lang }, { paymentLive: true }), listPlans({ lang }, { paymentLive: true }), recommendPlan({ needs_qualified_timestamp: true, lang }, { paymentLive: true })]);
+    assert.doesNotMatch(open, PRE_SALE_RE, `${lang}: payment_live true removes them`);
+    assert.match(open, /sans repli sur FreeTSA|with no fallback to FreeTSA/, "the technical fact stays");
+  }
+  assert.equal((getOffer({ lang: "en" }, { paymentLive: true }) as any).payment_live, false, "the flag itself is not changed by the text logic");
+  // every MCP tool description (hosted + local registry) and every other public text: no pre-sale sentence survives payment_live=true
+  const { srv } = await setup("presale", { available: 12 });
+  const descs: string[] = [];
+  try {
+    const c = await connect(srv.url);
+    for (const t of (await c.listTools()).tools) descs.push(t.description ?? "");
+    await c.close();
+  } finally { await srv.close(); }
+  assert.ok(descs.some((d) => PRE_SALE_RE.test(d)), "hosted descriptions carry them while closed");
+  for (const t of [...descs, ...publicTexts()]) assert.doesNotMatch(preSale(t, true), PRE_SALE_RE, t);
+  assert.doesNotMatch(JSON.stringify(preSaleDeep(loadPlansCatalog(), true)), PRE_SALE_RE);
+  for (const [before] of PRE_SALE_SENTENCES) assert.equal(preSale(before, false), before);
+});
+
+test("Sophie points 4–7, 9, 10: professionals only, FreeTSA precision, own account, TRIAL_EXPIRED EN, honest languages, CGV B4 bis wording, never « à vie »", () => {
+  for (const t of allNoticeVariants()) {
+    if (/Essentiel/.test(t)) assert.match(t, /réservée aux professionnels|professionals only/, t);
+    assert.doesNotMatch(t, /preuve non qualifiée eIDAS|Non-qualified eIDAS proof/i, t);
+  }
+  assert.match(SERVER_INSTRUCTIONS.local, /XVcache ne fournit pas ce compte/);
+  assert.match(SERVER_INSTRUCTIONS.local, /XVcache does not provide that account/);
+  assert.equal(trialContinueTexts({ max: 50, available: 12 }, null).en, "To continue, subscribe to the Essentiel plan (professionals only): €19 excl. VAT / month, 12 launch places left (then €29 excl. VAT / month); ask your assistant to run present_to_client.");
+  assert.equal(trialContinueTexts({ max: 50, available: 0 }, null).en, "To continue, subscribe to the Essentiel plan (professionals only): €29 excl. VAT / month (the 50 launch places are taken); ask your assistant to run present_to_client.");
+  for (const t of publicTexts()) {
+    assert.doesNotMatch(t, /24 (EU |official EU )?languages|24 langues/i, `point 9: the PDF is complete only in FR and EN: ${t}`);
+    assert.doesNotMatch(t, /à vie|lifetime|for life|illimité|unlimited/i, t);
+    if (/garanti|guaranteed/i.test(t) && /actif|active/.test(t)) assert.match(t, /l'abonnement Essentiel reste actif sans interruption|the Essentiel subscription stays active without interruption/, t);
+  }
+});
+
+test("Sophie point 8: OFFER_NOTICE_ON_VERIFY left unchanged (Julien decides)", () => {
+  assert.equal(OFFER_NOTICE_ON_VERIFY, true);
 });

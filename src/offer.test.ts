@@ -61,10 +61,12 @@ test("get_offer(lang=de): contested claims fall back to the validated English te
   assert.match(o.pitch, /eIDAS/);
   assert.match(o.pitch, /Art\. 41/);
   assert.match(o.pitch, /qualified trust service provider listed on the French trusted list/);
-  assert.match(o.pitch, /not a qualified trust service provider/);
-  assert.doesNotMatch(o.pitch, /\bprove/i);
+  assert.match(o.pitch, /which is not itself a qualified trust service provider/);
+  // Sophie 29/11 point 1: « unless proven otherwise » is the only allowed form of "prove" (no promise of proof).
+  assert.match(o.pitch, /presumed unless proven otherwise/);
+  assert.doesNotMatch(o.pitch.replace(/unless proven otherwise/g, ""), /\bprove/i);
   assert.ok(Array.isArray(o.legal_limits) && o.legal_limits.length >= 3);
-  assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');
+  assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');
   assert.match(String(o.price_details), /Article B4 bis/);
   assert.equal((o.price.plans as unknown[]).length, 3);
   assert.equal(o.price.status, "announced");
@@ -87,8 +89,9 @@ test("get_offer / list_plans / present_to_client in all 24 languages; unsupporte
     assert.ok(words < 180, `${lang}: ${words} words`);
     assert.doesNotMatch(pr.message_markdown, /€19|19 €/, `${lang}: message must omit €19 when the full launch condition cannot fit`);
     assert.match(pr.message_markdown, /€29|29 €/);
-    assert.match(pr.consent_prompt, /€19|19 €/);
-    assert.match(pr.consent_prompt, /while the subscription stays active|tant que l'abonnement reste actif/);
+    // Sophie 29/11 point 2: ONE price in the consent (no seat counter here → €29, the launch price is never promised).
+    assert.match(pr.consent_prompt, /€29|29 €/);
+    assert.doesNotMatch(pr.consent_prompt, /€19|19 €|€59|59 €|Cabinet|demo|démo/i);
     assert.match(pr.message_markdown, /Pricing: Essentiel|Tarifs : Essentiel/);
     assert.match(pr.message_markdown, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet|Cabinet 59 € HT \/ mois : prévu, pas encore en vente/);
     assert.ok(pr.consent_prompt.trim().endsWith("?") || /\?\s*\(/.test(pr.consent_prompt) || /\)$/.test(pr.consent_prompt.trim()), `${lang}: consent prompt must be a yes/no question`);
@@ -102,39 +105,44 @@ test("get_offer / list_plans / present_to_client in all 24 languages; unsupporte
   assert.equal(ja.lang_fallback, true);
 });
 
-test("consent_prompt states price excl. VAT, monthly period, professionals only, seller, cancellation and VAT; the trial is never part of the payment consent (en, fr)", () => {
-  const pr = presentToClient({ lang: "en" });
-  assert.match(pr.consent_prompt, /Essentiel plan/);
-  assert.match(pr.consent_prompt, /Cabinet €59 excl\. VAT \/ month: planned, not on sale yet/);
-  assert.doesNotMatch(pr.consent_prompt, /Planned pricing|subscription is not on sale yet/);
-  assert.match(pr.consent_prompt, /€29 excl\. VAT \/ month/);
-  assert.match(pr.consent_prompt, /€59 excl\. VAT \/ month/);
-  assert.match(pr.consent_prompt, /launch price €19 excl\. VAT \/ month for Essentiel, for the first 50 organisations, while the subscription stays active/);
-  assert.match(pr.consent_prompt, /month/);
-  assert.doesNotMatch(pr.consent_prompt, /14|trial/i);
-  assert.doesNotMatch(pr.consent_prompt, /unlimited|lifetime|for life|à vie|illimité/i);
-  assert.match(pr.consent_prompt, /reserved for professionals/);
-  assert.match(pr.consent_prompt, /RENO'LINE SARL/);
-  assert.match(pr.consent_prompt, /end of the paid month/);
-  const fr = presentToClient({ lang: "fr" });
+test("consent_prompt (Sophie 29/11 point 2): one price only, excl. VAT, monthly, professionals only, seller, no commitment, cancellation, VAT, Terms + privacy acceptance; never the trial, Cabinet or demos (en, fr)", () => {
+  for (const [lang, seats, price] of [["en", { max: 50, available: 12 }, /at €19 excl\. VAT per month, launch price guaranteed for as long as the Essentiel subscription stays active without interruption \(/],
+    ["en", { max: 50, available: 0 }, /at €29 excl\. VAT per month \(/], ["en", null, /at €29 excl\. VAT per month \(/]] as const) {
+    const pr = presentToClient({ lang }, { seats });
+    assert.match(pr.consent_prompt, price);
+    assert.match(pr.consent_prompt, /Essentiel plan/);
+    assert.equal((pr.consent_prompt.match(/€\d+/g) ?? []).length, 1, pr.consent_prompt);
+    assert.doesNotMatch(pr.consent_prompt, /Cabinet|demo|€59/i);
+    assert.doesNotMatch(pr.consent_prompt, /14|trial/i);
+    assert.doesNotMatch(pr.consent_prompt, /unlimited|lifetime|for life|à vie|illimité/i);
+    assert.match(pr.consent_prompt, /reserved for professionals/);
+    assert.match(pr.consent_prompt, /RENO'LINE SARL/);
+    assert.match(pr.consent_prompt, /no commitment/);
+    assert.match(pr.consent_prompt, /end of the paid month/);
+    assert.match(pr.consent_prompt, /you confirm you are acting for your business and accept the Terms and the privacy policy\. \(yes \/ no\)$/);
+    assert.match(pr.consent_prompt, /cancel/i);
+    assert.match(pr.consent_prompt, /VAT/);
+    assert.equal(pr.next_tool, "request_upgrade");
+  }
+  const fr = presentToClient({ lang: "fr" }, { seats: { max: 50, available: 3 } });
   assert.match(fr.consent_prompt, /réservé aux professionnels/);
-  assert.match(fr.consent_prompt, /\(offre Essentiel\)/);
-  assert.match(fr.consent_prompt, /Cabinet 59 € HT \/ mois : prévu, pas encore en vente/);
-  assert.doesNotMatch(fr.consent_prompt, /Tarifs prévus|L'abonnement n'est pas encore en vente/);
-  assert.match(fr.consent_prompt, /29 € HT \/ mois/);
-  assert.match(fr.consent_prompt, /59 € HT \/ mois/);
-  assert.match(fr.consent_prompt, /prix de lancement 19 € HT \/ mois pour l'Essentiel, réservé aux 50 premières organisations, tant que l'abonnement reste actif/);
+  assert.match(fr.consent_prompt, /offre Essentiel/);
+  assert.match(fr.consent_prompt, /au prix de 19 € HT par mois, prix de lancement garanti tant que l'abonnement Essentiel reste actif sans interruption \(TVA/);
+  assert.equal((fr.consent_prompt.match(/\d+ €/g) ?? []).length, 1);
+  assert.match(fr.consent_prompt, /sans engagement/);
+  assert.match(fr.consent_prompt, /En répondant oui, vous confirmez agir pour les besoins de votre activité professionnelle et accepter les CGV et la politique de confidentialité\. \(oui \/ non\)$/);
+  assert.doesNotMatch(fr.consent_prompt, /Cabinet|démo|59 €/i);
   assert.doesNotMatch(fr.consent_prompt + fr.message_markdown, /essai|bientôt|prouve/i);
-  assert.match(pr.consent_prompt, /cancel/i);
-  assert.match(pr.consent_prompt, /VAT/);
-  assert.equal(pr.next_tool, "request_upgrade");
+  assert.deepEqual(fr.consent_price, { plan_id: "launch", amount_eur_excl_vat: 19 });
+  assert.match(fr.instructions_for_ai, /plan_id="launch", price_shown_eur_excl_vat=19/);
 });
 
 test("request_upgrade: CONSENT_REQUIRED without human_confirmed AND consent_quote; PLAN_UNKNOWN; BILLING_UNAVAILABLE while Stripe is not connected (L4)", async () => {
   const noConsent = await requestUpgradeFlow({ lang: "fr" });
   assert.equal(noConsent.ok, false);
   assert.equal(noConsent.code, "CONSENT_REQUIRED");
-  assert.match(String(noConsent.consent_prompt), /€19|19 €/);
+  assert.match(String(noConsent.consent_prompt), /29 € HT par mois/);
+  assert.doesNotMatch(String(noConsent.consent_prompt), /19 €|59 €/);
   const emptyQuote = await requestUpgradeFlow({ human_confirmed: true, consent_quote: "  " });
   assert.equal(emptyQuote.code, "CONSENT_REQUIRED");
   const unconfirmed = await requestUpgradeFlow({ human_confirmed: false, consent_quote: "oui" });

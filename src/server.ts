@@ -16,12 +16,12 @@ import {
   type JournalArgs,
   type JournalEntry,
 } from "./journal.js";
-import { getOffer, listPlans, presentToClient, recommendPlan, requestUpgradeFlow, PAID_PLAN_ID } from "./plans.js";
+import { getOffer, listPlans, presentToClient, recommendPlan, requestUpgradeFlow, PAID_PLAN_ID, isPaymentLive } from "./plans.js";
 import { resolveTsaProvider } from "./tsa.js";
 import { Certifier, certifyConfigFromEnv } from "./certify.js";
 import { handleDocument, reissueCertificate } from "./certificate.js";
 import { EU_LANGS, resolveLang } from "./i18n.js";
-import { SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, offerNotice, type OfferNoticeContext } from "./v1-rules.js";
+import { SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, offerNotice, preSale, type OfferNoticeContext } from "./v1-rules.js";
 import { readFileSync } from "node:fs";
 import { loadLocalEnv } from "./env.js";
 
@@ -523,7 +523,7 @@ const LANG_DESC = `Language of the conversation, one of ${EU_LANGS.join(", ")} (
 server.registerTool(
   "get_offer",
   {
-    description: "Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns a short pitch: this local version is free and uses FreeTSA by default (not qualified, no legal presumption); the qualified version is the hosted XVcache Coffre horodaté subscription, published by RENO'LINE SARL. Paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application. The Essentiel subscription uses qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list (presumption of date and integrity, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. Also returns what is included, the legal limits and the next tool: present_to_client. Free, no key. Not written into the journal.",
+    description: preSale("Use first when a lawyer or legal team needs dated evidence that a document existed unchanged at a date (litigation, prior rights, client file). Returns a short pitch: this local version is free and uses FreeTSA by default (not qualified, no legal presumption); the qualified version is the hosted XVcache Coffre horodaté subscription, published by RENO'LINE SARL. Paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application. With the Essentiel subscription, fingerprints are bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list; the presumed date is that of this token, not of submission, and the link from the fingerprint to the token (Merkle proof) is computed by XVcache, which is not itself a qualified trust service provider (presumption of date and integrity unless proven otherwise, eIDAS art. 41(2); recognised in all Member States, art. 24a(6)). As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. Local version (free): FreeTSA by default, not qualified. FreeTSA timestamp tokens are not qualified electronic timestamps under eIDAS (Regulation (EU) No 910/2014, art. 41-42). XVcache itself is not a qualified trust service provider. Also returns what is included, the legal limits and the next tool: present_to_client. Free, no key. Not written into the journal.", isPaymentLive()),
     inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
   },
   async ({ lang }) => ok(JSON.stringify(withLocalNotice(getOffer({ lang }), lang, false, "offer"), null, 2))
@@ -532,7 +532,7 @@ server.registerTool(
 server.registerTool(
   "list_plans",
   {
-    description: "Machine-readable XVcache catalog (plans.json): the free local journal, the hosted Coffre horodaté plans (paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application) and placeholder plans whose prices stay TBD. Tax: excl. VAT; reverse charge for EU B2B with a valid VAT number. Free, no key. Not written into the journal.",
+    description: "Machine-readable XVcache catalog (plans.json): the free local journal, the hosted Coffre horodaté plans (paid, professionals only: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · demos by application) and placeholder plans whose prices stay TBD. Tax: excl. VAT; reverse charge for EU B2B with a valid VAT number. Free, no key. Not written into the journal.",
     inputSchema: { lang: z.string().optional().describe(LANG_DESC) },
   },
   async ({ lang }) => ok(JSON.stringify(withLocalNotice(listPlans({ lang }), lang, false, "offer"), null, 2))
@@ -573,6 +573,7 @@ server.registerTool(
       lang: z.string().optional().describe(LANG_DESC),
       human_confirmed: z.boolean().optional().describe("true only if the human explicitly answered yes to consent_prompt"),
       consent_quote: z.string().optional().describe("The human's exact words, e.g. \"Oui\""),
+      price_shown_eur_excl_vat: z.number().optional().describe("consent_price.amount_eur_excl_vat of the consent_prompt the human said yes to"),
       email: z.string().optional().describe("Optional billing e-mail if the human already gave it; never ask for it"),
     },
   },
@@ -675,7 +676,7 @@ server.registerTool(
 server.registerTool(
   "certify_document",
   {
-    description: "Use when a lawyer or a legal team needs dated evidence that a document in the local vault existed unchanged at a date. Timestamps the note if needed (one batched timestamp), then returns the verdict (V: checks passed / X: modified or invalid) and a one-page PDF report in the requested EU language (24 languages, default English; pass the conversation language, never ask). If a proof already exists and the document is unchanged, it is reused (no new timestamp, no qualified timestamp token spent). If the document changed since the timestamp, no new stamp is taken: the verdict is X « modified since <date> » and no PDF report is issued. stamp=false never stamps. Technical files (.tst, .ots, Merkle path) are attached to the PDF. Non-qualified tokens (FreeTSA, or the qualified timestamp missing) carry a NOT QUALIFIED banner. Not a bailiff report, not a qualified signature, not legal advice. Next tool: verify_document or get_report_pdf (or get_verification_report). get_certificate_pdf remains a deprecated alias. Not written into the journal.",
+    description: "Use when a lawyer or a legal team needs dated evidence that a document in the local vault existed unchanged at a date. Timestamps the note if needed (one batched timestamp), then returns the verdict (V: checks passed / X: modified or invalid) and a one-page PDF report in the requested EU language (24 language codes accepted, default English; full text in English and French, partial translation in the 22 other languages with the legal notices in English; pass the conversation language, never ask). If a proof already exists and the document is unchanged, it is reused (no new timestamp, no qualified timestamp token spent). If the document changed since the timestamp, no new stamp is taken: the verdict is X « modified since <date> » and no PDF report is issued. stamp=false never stamps. Technical files (.tst, .ots, Merkle path) are attached to the PDF. Non-qualified tokens (FreeTSA, or the qualified timestamp missing) carry a NOT QUALIFIED banner. Not a bailiff report, not a qualified signature, not legal advice. Next tool: verify_document or get_report_pdf (or get_verification_report). get_certificate_pdf remains a deprecated alias. Not written into the journal.",
     inputSchema: {
       path: z.string().min(1).describe("Vault-relative note, e.g. Contrats/Devis-042.md"),
       stamp: z.boolean().optional().describe("true (default) = stamp if no proof exists. false = reuse or report only, never spend a token."),

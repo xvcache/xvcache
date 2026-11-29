@@ -514,8 +514,10 @@ try {
       console.error("FAIL 21: request_upgrade sans consentement doit renvoyer CONSENT_REQUIRED + consent_prompt :", upNo);
       failed = true;
     }
-    if (present.lang !== "de" || typeof present.consent_prompt !== "string" || !String(present.consent_prompt).includes("€19") || !String(present.message_markdown).includes("€29")) {
-      console.error("FAIL 21: present_to_client(de) doit renvoyer un message allemand avec le prix (29/59 dans le message, 19 € avec sa condition dans le consentement) :", present);
+    // Sophie 29/11 point 2: ONE price in the consent, the one that would be billed; locally no seat counter, so €29 (never the launch price promised).
+    const cp = String(present.consent_prompt);
+    if (present.lang !== "de" || typeof present.consent_prompt !== "string" || !cp.includes("€29") || /€19|€59|Cabinet|demo/i.test(cp) || !/no commitment/.test(cp) || !String(present.message_markdown).includes("€29")) {
+      console.error("FAIL 21: present_to_client(de) doit renvoyer un message avec le prix et un consentement à prix unique (29 € en local) :", present);
       failed = true;
     }
     if (offerDe.lang !== "de" || !/Art\. 41/.test(String(offerDe.pitch)) || offerDe.next_tool !== "present_to_client") {
