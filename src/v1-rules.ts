@@ -490,6 +490,8 @@ export type OfferNoticeInput = {
   seats?: { max: number; available: number } | null;
   /** Default SUBSCRIPTION_PAGE_URL. */
   url?: string | null;
+  /** Hosted unqualified_proof only: why the proof is not qualified (default not_verified). */
+  reason?: HostedUnqualifiedReason;
 };
 
 const isFr = (lang: string | undefined) => (lang ?? "").toLowerCase().startsWith("fr");
@@ -513,8 +515,16 @@ export const NON_QUALIFIED_PROOF_TEXTS = Object.freeze({
   fr: "preuve non qualifiée au sens d'eIDAS (horodatage FreeTSA)",
   en: "non-qualified proof under eIDAS (FreeTSA timestamp)",
 });
-/** Hosted proofs never use FreeTSA: a non-qualified hosted proof (pending / anchor only) is not called « FreeTSA ». */
-const NON_QUALIFIED_HOSTED_TEXTS = Object.freeze({ fr: "preuve non qualifiée au sens d'eIDAS", en: "non-qualified proof under eIDAS" });
+/**
+ * Hosted proofs never use FreeTSA (Sophie 29/11 v2, écart (c) validé). The parenthesis says WHY the proof is not qualified.
+ * A verdict X carries no offer_notice at all (remote.ts verifyHandler).
+ */
+export type HostedUnqualifiedReason = "pending" | "ots_only" | "not_verified";
+export const NON_QUALIFIED_HOSTED_TEXTS = Object.freeze({
+  pending: { fr: "preuve non qualifiée au sens d'eIDAS (en attente du jeton qualifié quotidien)", en: "non-qualified proof under eIDAS (awaiting the daily qualified token)" },
+  ots_only: { fr: "preuve non qualifiée au sens d'eIDAS (ancrage OpenTimestamps seul)", en: "non-qualified proof under eIDAS (OpenTimestamps anchor only)" },
+  not_verified: { fr: "preuve non qualifiée au sens d'eIDAS (qualification du jeton non vérifiée)", en: "non-qualified proof under eIDAS (token qualification not verified)" },
+});
 /** Sophie point 4. */
 export const PROFESSIONALS_ONLY_TEXTS = Object.freeze({ fr: "réservée aux professionnels", en: "professionals only" });
 
@@ -546,9 +556,9 @@ export const CABINET_PLANNED_TEXTS = Object.freeze({
   en: "Cabinet €59 excl. VAT / month: planned, not on sale yet.",
 });
 
-function noticePrefix(context: OfferNoticeContext, server: OfferServer): { fr: string; en: string } {
+function noticePrefix(context: OfferNoticeContext, server: OfferServer, reason: HostedUnqualifiedReason = "not_verified"): { fr: string; en: string } {
   if (context === "verification") return { fr: "Vérification gratuite", en: "Free verification" };
-  const nq = server === "hosted" && context === "unqualified_proof" ? NON_QUALIFIED_HOSTED_TEXTS : NON_QUALIFIED_PROOF_TEXTS;
+  const nq = server === "hosted" && context === "unqualified_proof" ? NON_QUALIFIED_HOSTED_TEXTS[reason] : NON_QUALIFIED_PROOF_TEXTS;
   if (context === "offer") return { fr: `Version gratuite : ${nq.fr}`, en: `Free version: ${nq.en}` };
   return { fr: cap(nq.fr), en: cap(nq.en) };
 }
@@ -569,7 +579,7 @@ function subscribeHow(server: OfferServer, url: string | null): { fr: string; en
 /** The canonical offer line, in FR and EN (PROPOSAL, Sophie points 1, 4, 5). */
 export function offerNoticeTexts(i: OfferNoticeInput): { fr: string; en: string } {
   const url = i.url === undefined ? SUBSCRIPTION_PAGE_URL : i.url;
-  const p = noticePrefix(i.context, i.server);
+  const p = noticePrefix(i.context, i.server, i.reason);
   const price = essentielPrice(i.seats);
   const how = subscribeHow(i.server, url);
   const where = i.server === "local" ? { fr: " (service hébergé)", en: " (hosted service)" } : { fr: "", en: "" };
@@ -720,10 +730,22 @@ export function consentPrompt(lang: string | undefined, price: ConsentPrice, lin
     .replace("{terms_link}", terms ? ` (${terms})` : "")
     .replace("{privacy_link}", privacy ? ` (${privacy})` : "");
 }
-/** request_upgrade: the price the human said yes to is not the one Stripe would bill now (seats re-read). */
+/** request_upgrade: the price the human said yes to is not the one Stripe would bill now (seats re-read). Sophie 29/11 v2 (b). */
 export const PRICE_CHANGED_TEXTS = Object.freeze({
-  fr: "Le prix a changé depuis la question posée : une nouvelle confirmation est nécessaire. Rien n'a été prélevé.",
-  en: "The price changed since the question was shown: a new confirmation is needed. Nothing was charged.",
+  fr: "Le prix a changé depuis votre accord : la dernière place au prix de lancement vient d'être prise (ou s'est libérée). Rien n'a été prélevé. Pour continuer, une nouvelle confirmation au prix de {price} est nécessaire.",
+  en: "The price changed since your agreement: the last launch place has just been taken (or has become free). Nothing was charged. To continue, a new confirmation at {price} is needed.",
+});
+const PRICE_PER_MONTH_TEXTS = Object.freeze({
+  launch: { fr: "19 € HT par mois", en: "€19 excl. VAT per month" },
+  essentiel: { fr: "29 € HT par mois", en: "€29 excl. VAT per month" },
+});
+export function priceChangedTexts(price: ConsentPrice): { fr: string; en: string } {
+  return { fr: PRICE_CHANGED_TEXTS.fr.replace("{price}", PRICE_PER_MONTH_TEXTS[price.plan_id].fr), en: PRICE_CHANGED_TEXTS.en.replace("{price}", PRICE_PER_MONTH_TEXTS[price.plan_id].en) };
+}
+/** Sophie 29/11 v2 G1: once sales are open, request_upgrade needs the price the human accepted. */
+export const PRICE_SHOWN_REQUIRED_TEXTS = Object.freeze({
+  fr: "Le prix accepté n'a pas été transmis : montrez une fois la question ci-dessous, au prix unique indiqué, et attendez un oui explicite. Rien n'a été prélevé.",
+  en: "The accepted price was not sent: show the question below once, at the single price stated, and wait for an explicit yes. Nothing was charged.",
 });
 
 /**
@@ -759,11 +781,11 @@ export const SERVER_DESCRIPTIONS: Readonly<Record<OfferServer, string>> = Object
 });
 export const SERVER_INSTRUCTIONS: Readonly<Record<OfferServer, string>> = Object.freeze({
   hosted: [
-    "FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS (horodatage FreeTSA), avec la version locale npx xvcache-mcp ; sur ce service hébergé, get_offer, list_plans, recommend_plan, present_to_client et la vérification (verify_document) sont gratuits, sans clé. Offre payante : Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (vos empreintes sont rattachées à une racine de Merkle commune, datée une fois par jour ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton, pas celle de l'envoi), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois ; certify_document et certify_hash demandent la clé de l'abonnement. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : present_to_client, puis request_upgrade après un oui explicite de l'humain ; la page de paiement est remise à l'humain, jamais inventée, et la clé n'est jamais demandée dans la conversation. Chaque réponse gratuite porte offer_notice (places de lancement restantes, lien ou étapes) : reprenez-la au plus une fois, en une phrase, sans bannière.",
-    "EN — Free offer: non-qualified proof under eIDAS (FreeTSA timestamp), with the local version npx xvcache-mcp; on this hosted service, get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document) are free, no key. Paid offer: Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day (your fingerprints are bound to one shared Merkle root, dated once a day; the presumed date, unless proven otherwise, is that of this token, not of submission), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month; certify_document and certify_hash need the subscription key. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: present_to_client, then request_upgrade after the human's explicit yes; the payment page is given to the human, never invented, and the key is never asked for in the conversation. Every free response carries offer_notice (launch places left, link or steps): repeat it at most once, in one sentence, without a banner.",
+    "FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS (horodatage FreeTSA), avec la version locale npx xvcache-mcp ; sur ce service hébergé, get_offer, list_plans, recommend_plan, present_to_client et la vérification (verify_document) sont gratuits, sans clé. Offre payante : Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (vos empreintes sont rattachées à une racine de Merkle commune, datée une fois par jour ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton, pas celle de l'envoi ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois ; certify_document et certify_hash demandent la clé de l'abonnement. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : present_to_client, puis request_upgrade après un oui explicite de l'humain ; la page de paiement est remise à l'humain, jamais inventée, et la clé n'est jamais demandée dans la conversation. Chaque réponse gratuite porte offer_notice (places de lancement restantes, lien ou étapes) : reprenez-la au plus une fois, en une phrase, sans bannière.",
+    "EN — Free offer: non-qualified proof under eIDAS (FreeTSA timestamp), with the local version npx xvcache-mcp; on this hosted service, get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document) are free, no key. Paid offer: Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day (your fingerprints are bound to one shared Merkle root, dated once a day; the presumed date, unless proven otherwise, is that of this token, not of submission; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month; certify_document and certify_hash need the subscription key. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: present_to_client, then request_upgrade after the human's explicit yes; the payment page is given to the human, never invented, and the key is never asked for in the conversation. Every free response carries offer_notice (launch places left, link or steps): repeat it at most once, in one sentence, without a banner.",
   ].join("\n\n"),
   local: [
-    `FR — Serveur local XVcache, gratuit et sans plafond : journal sha256 des notes, verdicts V/X, rapport PDF et preuves non qualifiées au sens d'eIDAS (horodatage FreeTSA). Une preuve locale n'est qualifiée que si votre propre compte chez un prestataire qualifié est configuré et que le jeton le prouve ; XVcache ne fournit pas ce compte. Version payante : le service hébergé XVcache (${HOSTED_MCP_URL}), offre Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (racine de Merkle commune datée une fois par jour ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : ajouter le service hébergé, puis present_to_client et request_upgrade après un oui explicite de l'humain ; ce serveur local ne vend rien et ne demande jamais de carte ni de clé. Les réponses gratuites portent offer_notice : reprenez-la au plus une fois, en une phrase, sans bannière.`,
-    `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and non-qualified proofs under eIDAS (FreeTSA timestamp). A local proof is qualified only if your own account with a qualified provider is configured and the token proves it; XVcache does not provide that account. Paid version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan, professionals only, proof based on a qualified eIDAS timestamp, once a day (one shared Merkle root dated once a day; the presumed date, unless proven otherwise, is that of this token), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
+    `FR — Serveur local XVcache, gratuit et sans plafond : journal sha256 des notes, verdicts V/X, rapport PDF et preuves non qualifiées au sens d'eIDAS (horodatage FreeTSA). Une preuve locale n'est qualifiée que si votre propre compte chez un prestataire qualifié est configuré et que le jeton le prouve ; XVcache ne fournit pas ce compte. Version payante : le service hébergé XVcache (${HOSTED_MCP_URL}), offre Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (racine de Merkle commune datée une fois par jour ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : ajouter le service hébergé, puis present_to_client et request_upgrade après un oui explicite de l'humain ; ce serveur local ne vend rien et ne demande jamais de carte ni de clé. Les réponses gratuites portent offer_notice : reprenez-la au plus une fois, en une phrase, sans bannière.`,
+    `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and non-qualified proofs under eIDAS (FreeTSA timestamp). A local proof is qualified only if your own account with a qualified provider is configured and the token proves it; XVcache does not provide that account. Paid version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan, professionals only, proof based on a qualified eIDAS timestamp, once a day (one shared Merkle root dated once a day; the presumed date, unless proven otherwise, is that of this token; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
   ].join("\n\n"),
 });

@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, consentPriceFor, preSaleDeep, PRICE_CHANGED_TEXTS, type ConsentPrice } from "./v1-rules.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, consentPriceFor, preSaleDeep, priceChangedTexts, PRICE_SHOWN_REQUIRED_TEXTS, type ConsentPrice } from "./v1-rules.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import { redactStripeSecrets } from "./stripe-key-config.js";
 
@@ -297,6 +297,8 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
    * link is delivered by the caller (never returned here).
    */
   createTrial?: (pairing_code: string, email: string) => Promise<{ state: "created"; masked_email?: string } | { state: "pending" | "failed" | "refused_unscheduled"; permission_denied?: true; /** correctifs rk_test */ customer_kept?: true }>;
+  /** Default plans.json payment_live (tests only override it). */
+  paymentLive?: boolean;
 } = {}): Promise<Record<string, unknown> & { ok: boolean; code?: string }> {
   const catalog = loadPlansCatalog();
   const planId = input.plan_id?.trim() || PAID_PLAN_ID;
@@ -319,11 +321,20 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       { consent_prompt: pres.consent_prompt, message_markdown: pres.message_markdown, lang: pres.lang, ...consentRequiredMessage("upgrade", pres.lang) });
   }
   const consent = { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt, price_eur_excl_vat: billed.amount_eur_excl_vat };
+  // Sophie 29/11 v2 G1: once sales are open (payment_live=true), a paid subscription needs the price the human accepted;
+  // while payment_live=false it stays optional so that current flows do not break.
+  if ((deps.paymentLive ?? catalog.payment_live === true) && input.trial !== true && typeof input.price_shown_eur_excl_vat !== "number") {
+    const fresh = presentToClient({ lang: input.lang }, { seats: seatsNow });
+    return toolError("CONSENT_REQUIRED", PRICE_SHOWN_REQUIRED_TEXTS.en, true,
+      `Show consent_prompt to the human once (one price only: ${fresh.consent_price.amount_eur_excl_vat} € excl. VAT / month) and wait for yes / no; if yes, call request_upgrade with plan_id="${fresh.consent_price.plan_id}", price_shown_eur_excl_vat=${fresh.consent_price.amount_eur_excl_vat}, human_confirmed=true and consent_quote. Nothing was charged.`,
+      { checkout_url: null, consent_prompt: fresh.consent_prompt, consent_price: fresh.consent_price, price_shown_required: true, lang: pres.lang, ...localizedMessage(PRICE_SHOWN_REQUIRED_TEXTS, pres.lang) });
+  }
   if (typeof input.price_shown_eur_excl_vat === "number" && input.price_shown_eur_excl_vat !== billed.amount_eur_excl_vat) {
     const fresh = presentToClient({ lang: input.lang }, { seats: seatsNow });
-    return toolError("PRICE_CHANGED", PRICE_CHANGED_TEXTS.en, false,
+    const changed = priceChangedTexts(fresh.consent_price);
+    return toolError("PRICE_CHANGED", changed.en, false,
       `Show the new consent_prompt to the human once (one price only: ${fresh.consent_price.amount_eur_excl_vat} € excl. VAT / month) and wait for yes / no; if yes, call request_upgrade with plan_id="${fresh.consent_price.plan_id}" and price_shown_eur_excl_vat=${fresh.consent_price.amount_eur_excl_vat}. Nothing was charged.`,
-      { checkout_url: null, consent_prompt: fresh.consent_prompt, consent_price: fresh.consent_price, price_billed_eur_excl_vat: billed.amount_eur_excl_vat, price_shown_eur_excl_vat: input.price_shown_eur_excl_vat, ...localizedMessage(PRICE_CHANGED_TEXTS, pres.lang) });
+      { checkout_url: null, consent_prompt: fresh.consent_prompt, consent_price: fresh.consent_price, price_billed_eur_excl_vat: billed.amount_eur_excl_vat, price_shown_eur_excl_vat: input.price_shown_eur_excl_vat, ...localizedMessage(changed, pres.lang) });
   }
   const billing = deps.billing ?? DISABLED_BILLING;
   const unavailable = () => toolError("BILLING_UNAVAILABLE", SALES_NOT_OPEN_TEXTS.en, false,

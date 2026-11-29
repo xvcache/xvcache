@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xvcache/xvcache",
   "title": "XVcache",
-  "description": "Timestamp MCP: free V/X + PDF; paid Essentiel: proof based on a qualified eIDAS timestamp, daily.",
+  "description": "Timestamp MCP: free V/X + PDF (not qualified); paid Essentiel: qualified eIDAS timestamp, daily.",
   "repository": {
     "url": "https://github.com/xvcache/xvcache",
     "source": "github"

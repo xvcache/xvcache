@@ -63,7 +63,7 @@ test("get_offer(lang=de): contested claims fall back to the validated English te
   assert.match(o.pitch, /qualified trust service provider listed on the French trusted list/);
   assert.match(o.pitch, /which is not itself a qualified trust service provider/);
   // Sophie 29/11 point 1: « unless proven otherwise » is the only allowed form of "prove" (no promise of proof).
-  assert.match(o.pitch, /presumed unless proven otherwise/);
+  assert.match(o.pitch, /enjoys, unless proven otherwise, a presumption of the accuracy of its date/);
   assert.doesNotMatch(o.pitch.replace(/unless proven otherwise/g, ""), /\bprove/i);
   assert.ok(Array.isArray(o.legal_limits) && o.legal_limits.length >= 3);
   assert.equal(o.price.display, 'Pricing: Essentiel €29 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, for as long as the Essentiel subscription stays active without interruption · Cabinet €59 excl. VAT / month: planned, not on sale yet · professionals only · demos by application.');

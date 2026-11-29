@@ -62,7 +62,7 @@
       "includes": [
         "1 user",
         "Uncapped proofs within the reasonable use defined in the Terms",
-        "Fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers, dated once a day (pending until then); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
+        "Fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers (pending until the daily token); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
         "Document content stays on the client's computer; the hosted server receives the SHA-256 fingerprint and an optional label (max 120 characters) and processes the IP address",
         "V/X verdict and a one-page PDF report in English or French (partial translation in the 22 other official EU languages, legal notices in English)",
         "verify_document stays free and keyless for anyone (including the opposing party)"
@@ -124,7 +124,7 @@
       "includes": [
         "Up to 5 users",
         "PDF report with your branding",
-        "Planned: fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers, dated once a day (pending until then); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
+        "Planned: fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers (pending until the daily token); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
         "Document content stays on the client's computer; the hosted server receives the SHA-256 fingerprint and an optional label (max 120 characters) and processes the IP address",
         "V/X verdict and a one-page PDF report in English or French (partial translation in the 22 other official EU languages, legal notices in English)",
         "verify_document stays free and keyless for anyone (including the opposing party)"
@@ -186,7 +186,7 @@
       "includes": [
         "Launch price, for the first 50 organisations, on the Essentiel plan",
         "Guaranteed for as long as the Essentiel subscription stays active without interruption (conditions: [Terms, Article B4 bis](https://xvcache.com/terms/#b4-bis))",
-        "Fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers, dated once a day (pending until then); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
+        "Fingerprints bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list: ONE Merkle root shared by all subscribers (pending until the daily token); the presumed date, unless proven otherwise, is that of this token, not of submission; the Merkle proof is computed by XVcache, which is not a qualified trust service provider; plus an OpenTimestamps anchor",
         "Document content stays on the client's computer; the hosted server receives the SHA-256 fingerprint and an optional label (max 120 characters) and processes the IP address",
         "V/X verdict and a one-page PDF report in English or French (partial translation in the 22 other official EU languages, legal notices in English)",
         "verify_document stays free and keyless for anyone (including the opposing party)"

@@ -21,7 +21,7 @@ Status, 23 November 2026 (version 0.3.1): the local server is published on [npm 
 - **EN**: XVcache gives dated evidence of a document's date and integrity in Europe. Your AI assistant gets a V/X verdict and a PDF report. The planned hosted subscription will use qualified eIDAS timestamps issued by a qualified trust service provider listed on the French trusted list. As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA. The Coffre horodaté subscription is not on sale yet. Local version: FreeTSA by default, not qualified. Document content stays on your machine.
 - **FR** : XVcache fournit un élément de preuve de la date et de l'intégrité d'un document en Europe. Votre assistant IA obtient un verdict V/X et un rapport PDF. L'abonnement hébergé prévu utilisera des horodatages qualifiés eIDAS émis par un prestataire de services de confiance qualifié inscrit sur la liste de confiance française. Au 23 novembre 2026, le service hébergé est une démonstration et demande l'horodatage qualifié, sans repli sur FreeTSA. L'abonnement Coffre horodaté n'est pas encore en vente. Version locale : FreeTSA par défaut, non qualifié. Le contenu des documents reste sur votre poste.
 
-Summaries in other languages are withdrawn until a reviewed translation is available. The PDF report exists in the 24 official EU languages; outside English and French, the legal wording awaits native review.
+Summaries in other languages are withdrawn until a reviewed translation is available. The PDF report is complete in English and French. In the 22 other official EU languages the translation is partial and the legal notices stay in English; only the English and French versions are authoritative.
 
 ## Who uses XVcache: examples
 
@@ -377,7 +377,7 @@ Commercial and timestamping tools (`get_offer`, `list_plans`, `recommend_plan`, 
 | `certify_note` | Your human needs an independent date for a note. `defer: true` only queues it. | Batched Merkle root stamped by RFC 3161 (FreeTSA by default, not qualified; qualified eIDAS when the qualified provider is configured) + OpenTimestamps. Returns the note's proof JSON; stored under `.xvcache/proofs/`. Free; FreeTSA by default, not qualified. |
 | `certify_batch` | Stamp every queued note now with one timestamp. | One proof per note, one TSA token for the batch. |
 | `verify_proof` | Check a proof (by note path or proof JSON). | **V** or **X** with checks: note hash, Merkle path, token imprint, TSA signature (openssl), OTS anchor. |
-| `certify_document` | Human-facing shortcut: reuse an existing proof when the document is unchanged, otherwise stamp (unless `stamp: false`), then return a one-page PDF report (24 EU languages) and a plain verdict (« Intact » or « Modifié depuis le … »). | Returns `pdf` (path), technical files next to it, `gen_time_paris`. Does not spend a token when a matching proof already exists. |
+| `certify_document` | Human-facing shortcut: reuse an existing proof when the document is unchanged, otherwise stamp (unless `stamp: false`), then return a one-page PDF report (English or French; partial translation in 22 other EU languages) and a plain verdict (« Intact » or « Modifié depuis le … »). | Returns `pdf` (path), technical files next to it, `gen_time_paris`. Does not spend a token when a matching proof already exists. |
 
 Input schemas and output shapes are implemented in `src/plans.ts` and `src/server.ts`. The catalog file is `plans.json`.
 

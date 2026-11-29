@@ -29,7 +29,7 @@ Commercial and timestamping tools (`get_offer`, `list_plans`, `recommend_plan`, 
 | `certify_note` | Your human needs an independent date for a note. `defer: true` only queues it. | Batched Merkle root stamped by RFC 3161 (FreeTSA by default, not qualified; qualified eIDAS when the qualified provider is configured) + OpenTimestamps. Returns the note's proof JSON; stored under `.xvcache/proofs/`. Free; FreeTSA by default, not qualified. |
 | `certify_batch` | Stamp every queued note now with one timestamp. | One proof per note, one TSA token for the batch. |
 | `verify_proof` | Check a proof (by note path or proof JSON). | **V** or **X** with checks: note hash, Merkle path, token imprint, TSA signature (openssl), OTS anchor. |
-| `certify_document` | Human-facing shortcut: reuse an existing proof when the document is unchanged, otherwise stamp (unless `stamp: false`), then return a one-page PDF report (24 EU languages) and a plain verdict (« Intact » or « Modifié depuis le … »). | Returns `pdf` (path), technical files next to it, `gen_time_paris`. Does not spend a token when a matching proof already exists. |
+| `certify_document` | Human-facing shortcut: reuse an existing proof when the document is unchanged, otherwise stamp (unless `stamp: false`), then return a one-page PDF report (English or French; partial translation in 22 other EU languages) and a plain verdict (« Intact » or « Modifié depuis le … »). | Returns `pdf` (path), technical files next to it, `gen_time_paris`. Does not spend a token when a matching proof already exists. |
 
 Input schemas and output shapes are implemented in `src/plans.ts` and `src/server.ts`. The catalog file is `plans.json`.
 
