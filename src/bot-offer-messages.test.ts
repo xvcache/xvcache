@@ -84,8 +84,8 @@ test("offer line: live counter X from the store (FR « encore 12 places de lance
   const t = offerNoticeTexts({ server: "hosted", context: "unqualified_proof", seats: { max: 50, available: 12 }, url: URL_T });
   // Sophie 29/11 points 1, 4, 5: « preuve fondée sur un horodatage qualifié eIDAS, une fois par jour », « réservée aux professionnels »,
   // « non qualifiée au sens d'eIDAS » (hosted: no FreeTSA mention, the hosted service never uses FreeTSA).
-  assert.equal(t.fr, `Preuve non qualifiée au sens d'eIDAS (qualification du jeton non vérifiée) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT / mois, encore 12 places de lancement (29 € HT / mois une fois ces places prises). Cabinet 59 € HT / mois : prévu, pas encore en vente. Souscrire : ${URL_T} (ou demandez à votre assistant d'appeler present_to_client).`);
-  assert.equal(t.en, `Non-qualified proof under eIDAS (token qualification not verified); proof based on a qualified eIDAS timestamp, once a day: Essentiel, professionals only, €19 excl. VAT / month, 12 launch places left (€29 excl. VAT / month once they are taken). Cabinet €59 excl. VAT / month: planned, not on sale yet. Subscribe: ${URL_T} (or ask your assistant to call present_to_client).`);
+  assert.equal(t.fr, `Preuve non qualifiée au sens d'eIDAS (qualification du jeton non établie) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT / mois, encore 12 places de lancement (29 € HT / mois une fois ces places prises). Cabinet 59 € HT / mois : prévu, pas encore en vente. Souscrire : ${URL_T} (ou demandez à votre assistant d'appeler present_to_client).`);
+  assert.equal(t.en, `Non-qualified proof under eIDAS (token qualification not established); proof based on a qualified eIDAS timestamp, once a day: Essentiel, professionals only, €19 excl. VAT / month, 12 launch places left (€29 excl. VAT / month once they are taken). Cabinet €59 excl. VAT / month: planned, not on sale yet. Subscribe: ${URL_T} (or ask your assistant to call present_to_client).`);
   const one = offerNoticeTexts({ server: "hosted", context: "offer", seats: { max: 50, available: 1 }, url: null });
   assert.match(one.fr, /encore 1 place de lancement/);
   assert.match(one.en, /1 launch place left/);
@@ -277,7 +277,7 @@ test("hosted free responses carry offer_notice with the live counter X (get_offe
       const v = body(await c.callTool({ name, arguments: { sha256: h, proof_id: pid, lang: "fr" } }));
       assert.ok(v.offer_notice, name);
       if (v.qualified === true) assert.match(v.offer_notice.text_localized, /^Vérification gratuite ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels/, name);
-      else assert.match(v.offer_notice.text_localized, /^Preuve non qualifiée au sens d'eIDAS \((en attente du jeton qualifié quotidien|ancrage OpenTimestamps seul|qualification du jeton non vérifiée)\) ; preuve fondée sur un horodatage qualifié eIDAS/, name);
+      else assert.match(v.offer_notice.text_localized, /^Preuve non qualifiée au sens d'eIDAS \((en attente du jeton qualifié quotidien|ancrage OpenTimestamps seul|qualification du jeton non établie)\) ; preuve fondée sur un horodatage qualifié eIDAS/, name);
       assert.match(v.offer_notice.text_localized, /encore 12 places de lancement/);
     }
     await c.close(); await paid.close();
@@ -588,7 +588,7 @@ test("Sophie v2 R1, R4, (c): hosted tool descriptions (get_offer presumption, ce
 
 test("Sophie v2 (c): hosted non-qualified parenthesis by state (pending / OpenTimestamps only / not verified), never FreeTSA", () => {
   const cases = [["pending", "en attente du jeton qualifié quotidien", "awaiting the daily qualified token"], ["ots_only", "ancrage OpenTimestamps seul", "OpenTimestamps anchor only"],
-    ["not_verified", "qualification du jeton non vérifiée", "token qualification not verified"]] as const;
+    ["not_verified", "qualification du jeton non établie", "token qualification not established"]] as const;
   for (const [reason, fr, en] of cases) {
     assert.equal(NON_QUALIFIED_HOSTED_TEXTS[reason].fr, `preuve non qualifiée au sens d'eIDAS (${fr})`);
     assert.equal(NON_QUALIFIED_HOSTED_TEXTS[reason].en, `non-qualified proof under eIDAS (${en})`);
@@ -660,4 +660,14 @@ test("Sophie v2 (d): README, llms.txt, llms-full.txt, docs/TOOLS.md no longer cl
     assert.doesNotMatch(read(f), /certigna/i, f);
   }
   for (const f of ["llms.txt", "llms-full.txt", "docs/TOOLS.md"]) assert.ok(read(f).includes("(English or French; partial translation in 22 other EU languages)"), f);
+});
+
+test("Sophie v3: initialize says « une fois par jour » / « once a day » only once per language (hosted and local)", () => {
+  for (const k of ["hosted", "local"] as const) {
+    const [fr, en] = SERVER_INSTRUCTIONS[k].split(/\n\nEN — /);
+    assert.equal((fr.match(/une fois par jour/g) ?? []).length, 1, `${k} FR`);
+    assert.equal((en.match(/once a day/g) ?? []).length, 1, `${k} EN`);
+    assert.match(fr, /racine de Merkle commune ; /, k);
+    assert.match(en, /one shared Merkle root; /, k);
+  }
 });
