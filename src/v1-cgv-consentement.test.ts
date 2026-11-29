@@ -12,14 +12,18 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HostedWitness } from "./witness.js";
-import { SubscriptionStore, type PendingKeyDelivery } from "./subscriptions.js";
+import { SubscriptionStore, hashSecret, type PendingKeyDelivery } from "./subscriptions.js";
 import { startRemoteServer } from "./remote.js";
 import { signStripePayload, STRIPE_WEBHOOK_PATH } from "./stripe-webhook.js";
 import { serverCheckoutBilling } from "./server-checkout.js";
 import { checkoutSessionRequest, type StripeServerApi, type ServerCheckoutParams, type ServerCheckoutSession } from "./stripe-server-api.js";
 import { stripeHttpServerApi } from "./stripe-key-config.js";
 import type { PriceTable } from "./stripe-price-table.js";
-import { CHECKOUT_CONSENT, TERMS_ACCEPTANCE_REQUIRED, TERMS_NOT_ACCEPTED_OPTIONS, OPERATOR_ACTION_DEADLINE_HOURS } from "./v1-rules.js";
+import {
+  CHECKOUT_CONSENT, CHECKOUT_TERMS_ACCEPTANCE_MESSAGE, checkoutTermsAcceptanceMessage,
+  TERMS_ACCEPTANCE_REQUIRED, TERMS_NOT_ACCEPTED_OPTIONS, TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS,
+  OPERATOR_ACTION_DEADLINE_HOURS, TRIAL_LIVE, TRIAL_TERMS_ACCEPTANCE_ENABLED, TRIAL_TERMS_ACCEPTANCE_MESSAGE,
+} from "./v1-rules.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const P3 = JSON.parse(readFileSync(path.join(ROOT, "test", "fixtures", "stripe-sandbox-2026-11-24", "events-phase3.json"), "utf8")).events as Record<string, any>;
@@ -135,7 +139,16 @@ test("CGV 1 : chaque session Checkout exige la case CGV et collecte le n° de TV
     // Rien d'autre n'est demandé en plus (pas de promotions, pas d'adresse imposée).
     assert.equal(Object.keys(r.form).filter((k) => k.startsWith("consent_collection")).length, 1, label);
     assert.equal(Object.keys(r.form).some((k) => k.startsWith("customer_update[address]") || k.startsWith("tax_id_collection[required]")), false, label);
+    // C3 : sans locale (ni "auto"), le message d'acceptation est en anglais.
+    assert.equal(r.form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en, label);
   }
+  assert.equal(checkoutSessionRequest({ ...base, locale: "fr" }).form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr);
+  assert.equal(checkoutSessionRequest({ ...base, locale: "en" }).form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en);
+  assert.equal(checkoutSessionRequest({ ...base, locale: "auto" }).form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en);
+  assert.equal(CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr, "J'agis pour les besoins de mon activité professionnelle et j'accepte les [CGV de XVcache](https://xvcache.com/fr/conditions-utilisation/#cgv).");
+  assert.equal(CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en, "I am acting for my business and I accept the [XVcache Terms](https://xvcache.com/terms/#terms-of-sale).");
+  assert.equal(checkoutTermsAcceptanceMessage("fr"), CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr);
+  assert.equal(checkoutTermsAcceptanceMessage(undefined), CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en);
 });
 
 test("CGV 2 : le corps HTTP réellement envoyé (fetch SIMULÉ, clé rk_test factice) contient consent_collection et tax_id_collection", async () => {
@@ -154,6 +167,11 @@ test("CGV 2 : le corps HTTP réellement envoyé (fetch SIMULÉ, clé rk_test fac
   assert.equal(body.get("consent_collection[terms_of_service]"), "required");
   assert.equal(body.get("tax_id_collection[enabled]"), "true");
   assert.equal(body.get("customer_update[name]"), null);
+  assert.equal(body.get("custom_text[terms_of_service_acceptance][message]"), CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en);
+  sent.length = 0;
+  await api.createCheckoutSession({ plan_id: "launch", price_id: PRICE_LAUNCH, client_reference_id: "xvc_ref_http_fr", expires_at: 1_900_000_000,
+    locale: "fr", metadata: { plan_id: "launch" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c" });
+  assert.equal(new URLSearchParams(sent[0].body).get("custom_text[terms_of_service_acceptance][message]"), CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr);
 });
 
 // ------------------------------------------------------------------------------------------------ webhook : clé ou pas de clé
@@ -204,7 +222,11 @@ for (const [label, consent] of NOT_ACCEPTED) {
       assert.doesNotMatch(JSON.stringify(res.json), KEY_RE);
       const s = await x.store.getSubscription({ pairing_code: r.pairing_code });
       assert.notEqual((s as { status?: string }).status, "active", JSON.stringify(s));
-      assert.equal((await x.store.launchSeats()).held, 0, "aucune place prise");
+      const seats = await x.store.launchSeats();
+      assert.equal(seats.held, 0, "aucune place prise");
+      assert.equal(seats.reserved, 1, "place au prix de lancement gardée (2 jours ouvrés)");
+      assert.ok(TERMS_NOT_ACCEPTED_OPTIONS.includes("stop_future_charges"));
+      assert.equal(TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS, 2);
       const acts = (await x.store.operatorActions()).filter((a) => a.kind === "review_terms_not_accepted");
       assert.equal(acts.length, 1);
       assert.equal(acts[0].reason, "terms_not_accepted");
@@ -251,4 +273,97 @@ test("Point 10 : « dans la limite de 50 places (une par organisation) » partou
     assert.match(s, /dans la limite de 50 places \(une par organisation\)|within the limit of 50 places \(one per organisation\)/, f);
     assert.doesNotMatch(s, /Certigna/, f);
   }
+});
+
+// ------------------------------------------------------------------------------------------------ C1 : conversion d'essai
+test("C1 : conversion d'essai sans CGV acceptées → pas de conversion, clé reste en essai, UNE action, UNE alerte, sans doublon", async () => {
+  const x = await setup("c1-conversion-refusee");
+  try {
+    const trial = await x.store.createTrialKey({ days: 14, default_lang: "fr" });
+    const before = await x.store.getSubscription({ api_key: trial.api_key });
+    assert.equal((before as { status: string }).status, "trialing");
+    const key_hash = hashSecret(trial.api_key);
+    const sess = await x.m.api.createCheckoutSession({
+      plan_id: "essentiel", price_id: PRICE_ESS, client_reference_id: "xvc_ref_conv_c1", expires_at: 1_900_000_000,
+      customer: "cus_trial_c1", locale: "fr",
+      metadata: { plan_id: "essentiel", price_id: PRICE_ESS, xvcache_origin: "server" },
+      success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c",
+    });
+    await x.store.registerServerSession({
+      session_id: sess.id, expires_at: new Date(sess.expires_at * 1000).toISOString(),
+      plan_id: "essentiel", trial: false, purpose: "trial_conversion", key_hash,
+    });
+    const sub = "sub_conv_no_cgv";
+    const e = completed(x.m, 0, sub, { promotions: null, terms_of_service: null });
+    const res = await post(x.hook, e);
+    assert.equal(res.status, 200);
+    assert.equal(res.json.ok, false);
+    assert.equal(res.json.reason, "terms_not_accepted");
+    assert.equal(res.json.status, "no_key_terms_not_accepted");
+    const after = await x.store.getSubscription({ api_key: trial.api_key });
+    assert.equal((after as { status: string }).status, "trialing", "la clé reste en essai");
+    assert.equal((after as { expires_at?: string }).expires_at, (before as { expires_at?: string }).expires_at);
+    assert.equal(x.deliveries.length, 0);
+    const acts = (await x.store.operatorActions()).filter((a) => a.kind === "review_terms_not_accepted");
+    assert.equal(acts.length, 1);
+    assert.equal(acts[0].priority, "urgent");
+    assert.equal(acts[0].status, "pending");
+    assert.deepEqual(acts[0].options, [...TERMS_NOT_ACCEPTED_OPTIONS]);
+    assert.ok(acts[0].options?.includes("stop_future_charges"));
+    assert.equal(x.alerts.length, 1);
+    assert.match(x.alerts[0], /review_terms_not_accepted \(terms_not_accepted\)/);
+    const again = await post(x.hook, e);
+    assert.equal(again.json.duplicate, true, JSON.stringify(again.json));
+    const other = await post(x.hook, completed(x.m, 0, sub, { terms_of_service: "declined" }));
+    assert.equal(other.json.reason, "terms_not_accepted");
+    assert.equal((await x.store.operatorActions()).filter((a) => a.kind === "review_terms_not_accepted").length, 1);
+    assert.equal(x.alerts.length, 1, "pas d'alerte en double");
+    assert.equal((await x.store.getSubscription({ api_key: trial.api_key }) as { status: string }).status, "trialing");
+    assert.deepEqual(x.m.calls.map((c) => c.op), ["createCheckoutSession"]);
+  } finally { await x.srv.close(); }
+});
+
+test("C1 : conversion d'essai avec CGV acceptées → clé passée en abonnement actif", async () => {
+  const x = await setup("c1-conversion-acceptee");
+  try {
+    const trial = await x.store.createTrialKey({ days: 14, default_lang: "fr" });
+    const key_hash = hashSecret(trial.api_key);
+    const sess = await x.m.api.createCheckoutSession({
+      plan_id: "essentiel", price_id: PRICE_ESS, client_reference_id: "xvc_ref_conv_ok", expires_at: 1_900_000_000,
+      customer: "cus_trial_ok",
+      metadata: { plan_id: "essentiel", price_id: PRICE_ESS, xvcache_origin: "server" },
+      success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c",
+    });
+    await x.store.registerServerSession({
+      session_id: sess.id, expires_at: new Date(sess.expires_at * 1000).toISOString(),
+      plan_id: "essentiel", trial: false, purpose: "trial_conversion", key_hash,
+    });
+    const res = await post(x.hook, completed(x.m, 0, "sub_conv_ok", { promotions: null, terms_of_service: "accepted" }));
+    assert.equal(res.status, 200);
+    assert.equal(res.json.ok, true, JSON.stringify(res.json));
+    const after = await x.store.getSubscription({ api_key: trial.api_key });
+    assert.equal((after as { status: string }).status, "active");
+    assert.equal((await x.store.operatorActions()).filter((a) => a.kind === "review_terms_not_accepted").length, 0);
+    assert.deepEqual(x.alerts, []);
+  } finally { await x.srv.close(); }
+});
+
+// ------------------------------------------------------------------------------------------------ C2 / C3 déjà couverts ci-dessus ; C4 : essai
+test("C4 : TRIAL_LIVE reste false tant qu'aucune acceptation des CGV n'est enregistrée pour l'essai ; texte de la case préparé, non activé", () => {
+  assert.equal(TRIAL_LIVE, false, "pas d'essai public sans acceptation enregistrée");
+  assert.equal(TRIAL_TERMS_ACCEPTANCE_ENABLED, false, "la case d'essai n'est pas branchée");
+  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.fr, "J'agis pour les besoins de mon activité professionnelle et j'accepte les [conditions d'utilisation](https://xvcache.com/fr/conditions-utilisation/#cgu) de XVcache et l'article B5 bis des CGV (essai gratuit de 14 jours).");
+  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.en, "I am acting for my business and I accept the XVcache [Terms of Use](https://xvcache.com/terms/#terms-of-use) and Article B5 bis of the Terms of Sale (14-day free trial).");
+  // Le texte n'est envoyé ni dans Checkout ni dans createTrial (non branché).
+  const form = checkoutSessionRequest({
+    plan_id: "launch", price_id: PRICE_LAUNCH, client_reference_id: "xvc_ref_c4", expires_at: 1_900_000_000,
+    trial: true, locale: "fr", metadata: { plan_id: "launch" }, success_url: "https://a.invalid/s", cancel_url: "https://a.invalid/c",
+  }).form;
+  assert.equal(form["custom_text[terms_of_service_acceptance][message]"], CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr);
+  assert.notEqual(form["custom_text[terms_of_service_acceptance][message]"], TRIAL_TERMS_ACCEPTANCE_MESSAGE.fr);
+  const src = readFileSync(path.join(ROOT, "src", "server-checkout.ts"), "utf8");
+  assert.match(src, /async createTrial\(req: \{ pairing_code: string; email: string \}/);
+  assert.doesNotMatch(src, /TRIAL_TERMS_ACCEPTANCE_MESSAGE/);
+  assert.equal(TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS, 2);
+  assert.ok(TERMS_NOT_ACCEPTED_OPTIONS.includes("stop_future_charges"));
 });

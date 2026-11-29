@@ -127,15 +127,40 @@ export const LAUNCH_CHECKOUT = Object.freeze({ expiresMinutes: 30, paymentMethod
  */
 export const CHECKOUT_CONSENT = Object.freeze({ termsOfService: "required" as const, taxIdCollection: true });
 /**
- * checkout.session.completed without session.consent.terms_of_service === "accepted": NO key, no seat, the event is recorded,
- * logged and ONE urgent human review is queued + alerted (per session / subscription). No new charge, never an automatic
- * refund: the human contacts the customer (acceptance, then key by hand) or refunds / cancels by hand.
+ * Stripe custom_text[terms_of_service_acceptance][message] (Sophie, relecture lot CGV c41de37, C3).
+ * Chosen from the session locale; default EN when locale is missing or "auto".
+ */
+export const CHECKOUT_TERMS_ACCEPTANCE_MESSAGE = Object.freeze({
+  fr: "J'agis pour les besoins de mon activité professionnelle et j'accepte les [CGV de XVcache](https://xvcache.com/fr/conditions-utilisation/#cgv).",
+  en: "I am acting for my business and I accept the [XVcache Terms](https://xvcache.com/terms/#terms-of-sale).",
+});
+export function checkoutTermsAcceptanceMessage(locale?: string): string {
+  return locale === "fr" ? CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.fr : CHECKOUT_TERMS_ACCEPTANCE_MESSAGE.en;
+}
+/**
+ * checkout.session.completed without session.consent.terms_of_service === "accepted": NO key, no seat (and no trial
+ * conversion), the event is recorded, logged and ONE urgent human review is queued + alerted (per session / subscription).
+ * No new charge, never an automatic refund: the human contacts the customer (acceptance, then key by hand) or refunds /
+ * cancels by hand. Procedure validated on 29/11/2026: stop_future_charges, launch seat held 2 business days.
  */
 export const TERMS_ACCEPTANCE_REQUIRED = true;
+/** Launch seat remains reserved this many business days while the operator follows the terms-not-accepted procedure. */
+export const TERMS_NOT_ACCEPTED_SEAT_HOLD_BUSINESS_DAYS = 2;
 export const TERMS_NOT_ACCEPTED_OPTIONS = Object.freeze([
+  "stop_future_charges",
   "contact_customer_to_accept_terms_then_deliver_key_by_hand",
   "refund_and_cancel_by_hand_if_customer_does_not_accept",
 ] as const);
+/**
+ * Checkbox copy for the 14-day trial (Sophie, relecture lot CGV c41de37, C4). NOT wired: createTrial has no acceptance
+ * field; TRIAL_LIVE stays false until the checkbox is collected. B5 bis.1 will be rewritten by Sophie (self-service
+ * trial stays; do not invent that article here). TRIAL_TERMS_ACCEPTANCE_ENABLED must remain false.
+ */
+export const TRIAL_TERMS_ACCEPTANCE_ENABLED = false;
+export const TRIAL_TERMS_ACCEPTANCE_MESSAGE = Object.freeze({
+  fr: "J'agis pour les besoins de mon activité professionnelle et j'accepte les [conditions d'utilisation](https://xvcache.com/fr/conditions-utilisation/#cgu) de XVcache et l'article B5 bis des CGV (essai gratuit de 14 jours).",
+  en: "I am acting for my business and I accept the XVcache [Terms of Use](https://xvcache.com/terms/#terms-of-use) and Article B5 bis of the Terms of Sale (14-day free trial).",
+});
 /**
  * Arbitrages (b), (d) and recette point 3: a key is minted ONLY for a Checkout Session the server created (registered in
  * the store). Historic Payment Links, a fixed customer portal, an unknown client_reference_id: refused, no key; money

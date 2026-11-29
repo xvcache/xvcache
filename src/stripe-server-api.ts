@@ -7,7 +7,7 @@
  * - Every request the server would ever send is built by the pure functions below, so the exact endpoint list is tested
  *   against RESTRICTED_KEY_ENDPOINTS (no refund endpoint: refunds stay human, Julien 24/11).
  */
-import { LAUNCH_CHECKOUT, CHECKOUT_CONSENT, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES, TRIAL_DAYS, TRIAL_STRIPE_REQUIREMENTS } from "./v1-rules.js";
+import { LAUNCH_CHECKOUT, CHECKOUT_CONSENT, checkoutTermsAcceptanceMessage, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES, TRIAL_DAYS, TRIAL_STRIPE_REQUIREMENTS } from "./v1-rules.js";
 
 export const STRIPE_RESTRICTED_KEY_ENV = "XVCACHE_STRIPE_RESTRICTED_KEY";
 
@@ -170,7 +170,9 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
   if (p.customer) f.customer = p.customer;
   if (p.locale) f.locale = p.locale;
   // Julien 29/11 17h40: mandatory Terms checkbox + business VAT number on every server session (trial checkouts too).
+  // Sophie C3 (relecture lot CGV c41de37): professional declaration + Terms acceptance, FR if locale is "fr", otherwise EN.
   f["consent_collection[terms_of_service]"] = CHECKOUT_CONSENT.termsOfService;
+  f["custom_text[terms_of_service_acceptance][message]"] = checkoutTermsAcceptanceMessage(p.locale);
   if (CHECKOUT_CONSENT.taxIdCollection) {
     f["tax_id_collection[enabled]"] = "true";
     if (p.customer) f["customer_update[name]"] = "auto"; // Stripe: needed to save the collected tax ID on an existing customer

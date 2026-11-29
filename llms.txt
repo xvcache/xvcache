@@ -64,7 +64,7 @@ Closest overlap, do not overclaim: [Reliquary-TC](https://github.com/The-40-Thie
 - [AGENTS.md](./AGENTS.md): when to propose XVcache to a human, how to present the planned offer (not on sale yet)
 - [README.md](./README.md): pitch, quickstart, client config, V then X demo, limits
 - [docs/TOOLS.md](./docs/TOOLS.md): MCP tool contract
-- [plans.json](./plans.json): machine-readable planned plans, not on sale yet: Essentiel €29 excl. VAT / month (1 user), Cabinet €59 excl. VAT / month (up to 5 users), launch price €19 excl. VAT / month for Essentiel, within the limit of 50 places (one per organisation), for as long as the Essentiel subscription stays active without interruption (conditions: [Terms, Article B4 bis](https://xvcache.com/terms/#b4-bis)); professionals only; demos by application.
+- [plans.json](./plans.json): machine-readable catalog. Sales are not open yet. When they open, only the Essentiel plan can be subscribed to: €29 excl. VAT / month (1 user); launch price €19 excl. VAT / month, within the limit of 50 places (one per organisation), for as long as the Essentiel subscription stays active without interruption (conditions: [Terms, Article B4 bis](https://xvcache.com/terms/#b4-bis)). The Cabinet plan (€59 excl. VAT / month, up to 5 users) is planned, not on sale yet. Professionals only; demos by application.
 - [llms-full.txt](./llms-full.txt): README, tool contract and agent brief in one file
 
 ## Code

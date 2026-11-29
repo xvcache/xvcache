@@ -1640,6 +1640,16 @@ export class SubscriptionStore {
           const operator_action = queueAction("refund_and_cancel", "unknown_checkout_reference", { subscription: ev.subscription, priority: "urgent", options: ["stop_future_charges", "refund_and_cancel"] });
           return { duplicate: false, applied: "conversion_without_key", rejected: "not_server_session", operator_action };
         }
+        // Sophie C1 (relecture lot CGV c41de37): same Terms check as a new checkout, after first_payment and before
+        // launchCheckoutRefused. Without "accepted", do not convert; the key stays on trial until its normal end;
+        // ONE urgent review_terms_not_accepted + alert, no duplicate. The launch reservation (if any) stays open.
+        if (TERMS_ACCEPTANCE_REQUIRED && ev.terms_of_service !== undefined && ev.terms_of_service !== "accepted") {
+          const before = (data.operator_actions ?? []).length;
+          const a = queueAction("review_terms_not_accepted", "terms_not_accepted", { subscription: ev.subscription, priority: "urgent", options: TERMS_NOT_ACCEPTED_OPTIONS });
+          const created = (data.operator_actions ?? []).length > before;
+          a.rejected_reason ??= `terms_of_service:${ev.terms_of_service ?? "absent"}`;
+          return { duplicate: false, applied: `terms_not_accepted:no_conversion${created ? "" : ":action_exists"}`, rejected: "terms_not_accepted", ...(created ? { operator_action: a } : {}) };
+        }
         const refused = launchCheckoutRefused(ss.plan_id, undefined, ss.reservation_id);
         if (refused) return refused;
         ss.state = "completed";
