@@ -1,3 +1,4 @@
+import { purgeTrialProofs } from "./trial-proof-retention.js";
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { promises as fs, readFileSync } from "node:fs";
@@ -70,6 +71,8 @@ export type RemoteOptions = {
   preventiveRetryIntervalMs?: number;
   /** G3: how often purgeExpiredPersonalData (and expired terms-holds) run. Default 24 h; 0 = no timer (tests). */
   purgeIntervalMs?: number;
+  /** Art. 5.1.e: delete proofs of non-converted trials this many months after the trial ended (undefined = off, the default). */
+  trialProofRetentionMonths?: number;
   /** Offre aux bots (29/11): stable public subscription page (default SUBSCRIPTION_PAGE_URL = null → steps only). Never a Stripe link. */
   subscriptionUrl?: string | null;
 };
@@ -106,7 +109,12 @@ function err(e: ToolError, lang?: string): Result {
 
 const LANG_DESC = `Language of the conversation, one of ${EU_LANGS.join(", ")} (unknown → en). Never ask the human: use the conversation language.`;
 const HASH_DESC = "SHA-256 of the file, 64 hexadecimal characters, computed ON THE LAWYER'S SIDE (e.g. `sha256sum file`, `Get-FileHash file`, or your own code). Never send the document itself.";
-const LABEL_DESC = `Short neutral label shown on the PDF report (max ${MAX_LABEL} characters). Do not put client names or confidential facts in it (e.g. \"Contract draft v3\"). Optional: default \"Document 1\".`;
+const LABEL_DESC = `Short neutral label shown on the PDF report (max ${MAX_LABEL} characters). No personal data: no client name, no name of a person, no confidential fact (e.g. \"Contract draft v3\"). The label is stored with the proof on the hosted server. Optional: default \"Document 1\".`;
+/** Art. 5.1.c / 32 (Sophie 30/11, point 4): reminder returned with every timestamp that carries a label of its own. */
+export const LABEL_NOTICE_TEXTS = Object.freeze({
+  fr: "Rappel : pas de nom de client ni de donnée personnelle dans le libellé. Il est conservé avec la preuve.",
+  en: "Reminder: no client name or personal data in the label. It is stored with the proof.",
+});
 
 /**
  * Recette fix 6: what the AI may do depends on the status (certify only when active / trialing).
@@ -351,6 +359,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       });
     }
     const pending = proofs.some((p) => p.status.startsWith("pending"));
+    const ownLabel = items.some((it) => !!it.label?.trim());
     const usage = await opts.store.usage(a.key_hash);
     const body = {
       ok: true,
@@ -358,6 +367,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
       batch_root: proofs[0]?.merkle?.root ?? null,
       fingerprints_in_shared_timestamp: proofs[0]?.merkle?.leaf_count ?? null,
       results: out,
+      ...(ownLabel ? { label_notice_localized: L.lang === "fr" ? LABEL_NOTICE_TEXTS.fr : LABEL_NOTICE_TEXTS.en } : {}),
       proofs: proofs.map(publicProof),
       usage: publicUsage(usage),
       next_action: proofs.some((p) => !p.merkle)
@@ -749,6 +759,11 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
   const runPurge = () => {
     void opts.store.purgeExpiredPersonalData()
       .catch((e) => process.stderr.write(`xvcache-billing personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));
+    if (opts.trialProofRetentionMonths) {
+      void purgeTrialProofs({ store: opts.store, witness: opts.witness, months: opts.trialProofRetentionMonths })
+        .then((r) => { if (r.proofs) process.stderr.write(`xvcache trial proof purge: ${r.proofs} proof(s) of ${r.owners} ended trial(s) deleted\n`); })
+        .catch((e) => process.stderr.write(`xvcache trial proof purge error: ${e instanceof Error ? e.message : String(e)}\n`));
+    }
   };
   const purgeTimer = purgeEvery > 0 ? setInterval(runPurge, purgeEvery) : undefined;
   purgeTimer?.unref?.();

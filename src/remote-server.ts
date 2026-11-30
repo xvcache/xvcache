@@ -14,6 +14,7 @@ import type { Billing } from "./plans.js";
 import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-price-table.js";
 import { runOperatorCommand } from "./operator-keys.js";
 import { stripeKeyStartupCheck, resolveStripeKey, stripeHttpServerApi } from "./stripe-key-config.js";
+import { parseTrialProofRetention } from "./trial-proof-retention.js";
 import { parseA6Args, createA6TestCheckout } from "./a6-test-checkout.js";
 
 /**
@@ -158,9 +159,12 @@ if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT
 const priceTable = loadStripePriceTableFromEnv();
 process.stderr.write(priceTableStartupMessage(priceTable) + "\n");
 if (!priceTable.ok) operatorAlert(priceTableStartupMessage(priceTable));
+const trialProofRetention = parseTrialProofRetention(env);
+process.stderr.write(`xvcache-remote: ${trialProofRetention.message}\n`);
 const srv = await startRemoteServer({
   store,
   witness,
+  trialProofRetentionMonths: trialProofRetention.months,
   dataDir,
   billing,
   stripeWebhookSecret: webhookSecret,

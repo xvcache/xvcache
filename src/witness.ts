@@ -423,6 +423,27 @@ export class HostedWitness {
     return (await this.readStored(proof_id))?.proof ?? null;
   }
 
+  /**
+   * Art. 5.1.e (Sophie 30/11): delete the proof records (fingerprint, label, owner) of the given owners. The daily
+   * Merkle batches keep only the leaf {k, id, h}, never the label or the owner, so they stay (other proofs depend on them).
+   * After this, verify_document answers "unknown proof" for these ids. Returns the number of proofs deleted.
+   */
+  async purgeProofsOfOwners(owners: ReadonlySet<string>): Promise<number> {
+    if (owners.size === 0) return 0;
+    let names: string[];
+    try { names = await fs.readdir(this.dir("proofs")); } catch { return 0; }
+    let n = 0;
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -5);
+      const st = await this.readStored(id);
+      if (!st || !owners.has(st.owner)) continue;
+      await fs.rm(this.dir("proofs", name), { force: true });
+      n++;
+    }
+    return n;
+  }
+
   async ownerOf(proof_id: string): Promise<string | null> {
     return (await this.readStored(proof_id))?.owner ?? null;
   }

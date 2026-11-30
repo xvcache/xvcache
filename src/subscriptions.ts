@@ -1598,6 +1598,22 @@ export class SubscriptionStore {
     })), false);
   }
 
+  /**
+   * Art. 32 / 5.1.e (Sophie 30/11): owners (key hashes) of trials that ended WITHOUT conversion at least `months` ago.
+   * Trial = operator trial key (expires_at + trial_days) or Stripe trial; converted = money collected (paid_at) or
+   * a live paid status. End = the first known end date (trial end, revocation, local end, expiry). Read only.
+   */
+  trialOwnersPastRetention(months: number, now?: Date): Promise<string[]> {
+    const at = now ?? this.now();
+    return this.tx((data) => data.subscriptions.filter((r) => {
+      const trial = r.stripe_trial === true || (!!r.expires_at && r.trial_days !== undefined) || r.plan_id === "essai";
+      if (!trial || r.paid_at || r.status === "active" || r.status === "past_due") return false;
+      const end = r.trial_end_at || r.trial_ended_locally_at || r.revoked_at || r.ended_at || r.expires_at;
+      if (!end || Number.isNaN(Date.parse(end))) return false;
+      return at.getTime() >= addCalendarMonths(new Date(end), months).getTime();
+    }).map((r) => r.key_hash), false);
+  }
+
   operatorLog(): Promise<OperatorLogLine[]> {
     return this.tx((data) => [...(data.operator_log ?? [])], false);
   }

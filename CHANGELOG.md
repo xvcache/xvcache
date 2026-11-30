@@ -8,6 +8,9 @@ V1 of the hosted subscription, sale still closed: `payment_live` stays false, th
 - **Terms links**: Terms version `2026-11-30`, links to the Terms of Sale and Privacy pages in French and English.
 - **Prices excluding VAT, automatic tax**: every server Checkout session sets `automatic_tax[enabled]=true` and `billing_address_collection=required` (`customer_update[address]=auto` with an existing customer). The webhook price check compares the amount charged before tax (`amount_total` minus `total_details.amount_tax`) with the price table, never the taxed total.
 - **Operator test purchase (A6)**: `xvcache-remote --a6-checkout --email <XVCACHE_A6_TEST_EMAIL>` creates one paid server session without a trial; a live restricted key needs `XVCACHE_STRIPE_ALLOW_LIVE_KEY=1`; no public route.
+- **Operator test price (A6)**: `XVCACHE_A6_TEST_PRICE_ID` (outside the price table file) names an operator-only test price of 19.00 € including VAT; the A6 command uses it, and the webhook honours it only in an A6 session with a total of exactly 1900.
+- **Retention of trial proofs (off by default)**: `XVCACHE_TRIAL_PROOF_RETENTION_MONTHS` (1–120) deletes, once a day, the proof records of trials that ended without conversion that many months after the end of the trial. Unset = nothing is deleted.
+- **Label reminder**: the `label` description says no personal data; a timestamp sent with a label returns `label_notice_localized` (FR/EN).
 - **Key email outbox**: `XVCACHE_KEY_EMAIL=outbox` writes the key-link email as a 0600 JSON file in `<data>/outbox/` instead of sending it.
 - **Public texts**: no payment or timestamp provider brand name in the V1 offer, trial and consent messages.
 

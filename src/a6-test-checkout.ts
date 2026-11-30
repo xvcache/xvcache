@@ -51,8 +51,15 @@ export async function createA6TestCheckout(o: {
   if (!o.priceTable) return { ok: false, error: "price table missing or invalid" };
   if (o.priceTable.livemode !== o.keyLivemode) return { ok: false, error: `price table livemode=${o.priceTable.livemode} does not match the key (livemode=${o.keyLivemode})` };
   if (!/^https:\/\//.test(o.publicBaseUrl)) return { ok: false, error: "XVCACHE_PUBLIC_URL (https) is required for the return pages" };
+  // Julien 30/11 17h07: when the operator test price (19.00 € incl. VAT, XVCACHE_A6_TEST_PRICE_ID) is configured, A6 uses
+  // it, and only for the launch plan; otherwise the public price of the table (19 € excl. VAT + VAT).
+  const op = o.priceTable.operator_test;
+  if (op && o.args.plan_id !== op.plan_id) return { ok: false, error: `the operator test price is for --plan ${op.plan_id} only` };
   let price: { price_id: string };
-  try { price = planPrice(o.priceTable, o.args.plan_id); } catch { return { ok: false, error: `no price configured for plan ${o.args.plan_id}` }; }
+  if (op) price = { price_id: op.price_id };
+  else {
+    try { price = planPrice(o.priceTable, o.args.plan_id); } catch { return { ok: false, error: `no price configured for plan ${o.args.plan_id}` }; }
+  }
   const now = o.now ?? (() => new Date());
   const made = await o.store.createPairingIfAvailable({ plan_id: o.args.plan_id, lang: o.args.lang, consent: { quote: A6_CONSENT_QUOTE, at: now().toISOString() } });
   if (!("pairing_code" in made)) return { ok: false, error: "launch_seats_full" in made ? "launch seats full" : "rate limited" };

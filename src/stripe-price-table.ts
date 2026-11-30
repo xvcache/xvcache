@@ -39,7 +39,25 @@ export type PriceTable = {
   /** Expected `event.livemode` (false = Stripe test, true = live). */
   livemode: boolean;
   entries: PriceTableEntry[];
+  /**
+   * Test A6 (Julien 30/11 17h07): operator-only test price, 19.00 € incl. VAT (tax behaviour "inclusive"), created by
+   * Julien, NEVER in the table file nor in a public link. Read from XVCACHE_A6_TEST_PRICE_ID. Only the A6 operator command
+   * uses it, and the webhook honours it only for a session marked xvcache_test=a6 whose total is exactly 1900 (no tax on top).
+   */
+  operator_test?: OperatorTestPrice;
 };
+
+export const A6_TEST_PRICE_ENV = "XVCACHE_A6_TEST_PRICE_ID";
+export type OperatorTestPrice = { price_id: string; plan_id: "launch"; amount_total: 1900; currency: "eur" };
+
+/** Adds the operator test price from the environment (absent = none). An invalid id or an id of the table is refused. */
+export function withOperatorTestPrice(load: PriceTableLoad, env: Record<string, string | undefined>): PriceTableLoad {
+  const id = (env[A6_TEST_PRICE_ENV] ?? "").trim();
+  if (!id || !load.ok) return load;
+  if (!/^price_[A-Za-z0-9]+$/.test(id)) return { ok: false, reason: "price_table_invalid", message: `${A6_TEST_PRICE_ENV} must be a price id (price_…)`, source: load.source };
+  if (load.table.entries.some((e) => e.price_id === id)) return { ok: false, reason: "price_table_invalid", message: `${A6_TEST_PRICE_ENV} must not be a price of the public table`, source: load.source };
+  return { ...load, table: { ...load.table, operator_test: { price_id: id, plan_id: "launch", amount_total: 1900, currency: "eur" } } };
+}
 
 export type PriceCheckReason =
   | "price_table_missing"
@@ -56,7 +74,9 @@ export type PriceCheckReason =
   /** Trial checkout (0 €, no line_items) without any price id yet: wait for customer.subscription.* (Stripe retries). */
   | "price_pending"
   /** The session's price (metadata / line) is not the price of its Stripe subscription items. */
-  | "price_mismatch_subscription";
+  | "price_mismatch_subscription"
+  /** Operator test price (A6) used outside an A6 session, or charged with tax on top (total ≠ 19.00 €). */
+  | "operator_test_price";
 
 export type PriceTableLoad =
   | { ok: true; table: PriceTable; source: string }
@@ -107,7 +127,7 @@ export function exampleCheckoutPayment(plan_id: "essentiel" | "cabinet" | "launc
 
 export function priceTableStartupMessage(load: PriceTableLoad): string {
   if (load.ok) {
-    return `xvcache-billing: Stripe price table loaded (${load.table.entries.length} plan entries, livemode=${load.table.livemode}, source=${load.source}).`;
+    return `xvcache-billing: Stripe price table loaded (${load.table.entries.length} plan entries, livemode=${load.table.livemode}, source=${load.source})${load.table.operator_test ? "; operator test price (A6) configured: remove XVCACHE_A6_TEST_PRICE_ID after the test" : ""}.`;
   }
   const impact = "Paid checkouts will be refused: no API key will be issued and no subscription will be created or activated until a valid table is configured. See stripe-price-table.example.json.";
   if (load.reason === "price_table_missing") {
@@ -121,9 +141,9 @@ export function priceTableStartupMessage(load: PriceTableLoad): string {
 
 export function loadStripePriceTableFromEnv(explicitPath?: string): PriceTableLoad {
   const path = explicitPath?.trim() || process.env[STRIPE_PRICE_TABLE_PATH_ENV]?.trim();
-  if (path) return loadStripePriceTableFile(path);
+  if (path) return withOperatorTestPrice(loadStripePriceTableFile(path), process.env);
   const raw = process.env[STRIPE_PRICE_TABLE_JSON_ENV]?.trim();
-  if (raw) return parseStripePriceTable(raw, "env:JSON");
+  if (raw) return withOperatorTestPrice(parseStripePriceTable(raw, "env:JSON"), process.env);
   return { ok: false, reason: "price_table_missing", message: "no price table configured" };
 }
 
@@ -291,6 +311,21 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
   const currency = typeof session.currency === "string" ? session.currency.trim().toLowerCase() : undefined;
 
   const lines = asLines(session);
+  // Test A6 (Julien 30/11 17h07): the operator test price, 19.00 € incl. VAT, honoured only in an A6 session and only if
+  // the total is exactly 1900 (an "inclusive" price with automatic tax: the VAT is inside, nothing is added).
+  const op = table.operator_test;
+  const sessionPrice = lines?.length === 1 ? linePriceId(lines[0]) ?? metaPrice : metaPrice;
+  if (op && (sessionPrice === op.price_id || metaPrice === op.price_id)) {
+    if (meta.xvcache_test !== "a6" || meta.xvcache_origin !== "server") return { ok: false, reason: "operator_test_price", price_id: op.price_id, amount: amountTotal, currency };
+    if (currency !== op.currency) return { ok: false, reason: "currency_mismatch", price_id: op.price_id, amount: amountTotal, currency, expected_plan: op.plan_id };
+    if (amountTotal !== op.amount_total) return { ok: false, reason: "operator_test_price", price_id: op.price_id, amount: amountTotal, currency, expected_plan: op.plan_id };
+    if ((o.pairingPlan && o.pairingPlan !== op.plan_id) || (metadataPlan && metadataPlan !== op.plan_id)) {
+      return { ok: false, reason: "plan_mismatch", price_id: op.price_id, amount: amountTotal, currency, expected_plan: op.plan_id, pairing_plan: o.pairingPlan, metadata_plan: metadataPlan };
+    }
+    const sp = o.subscriptionPriceIds?.filter((x) => typeof x === "string" && x) ?? [];
+    if (sp.length && !sp.includes(op.price_id)) return { ok: false, reason: "price_mismatch_subscription", price_id: op.price_id, amount: amountTotal, currency, expected_plan: op.plan_id };
+    return { ok: true, plan_id: op.plan_id, price_id: op.price_id, amount: op.amount_total, currency: op.currency };
+  }
   const subPrices = o.subscriptionPriceIds?.filter((x) => typeof x === "string" && x) ?? [];
   const planChecks = (entry: PriceTableEntry, amount: number | undefined, curr: string | undefined): PriceCheckFail | undefined => {
     if (subPrices.length && entry.price_id && !subPrices.includes(entry.price_id)) {
