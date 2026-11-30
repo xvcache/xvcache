@@ -366,8 +366,8 @@ test("C1 : conversion d'essai avec CGV acceptées → clé passée en abonnement
 test("C4 : TRIAL_LIVE reste false tant qu'aucune acceptation des CGV n'est enregistrée pour l'essai ; texte de la case préparé, non activé", () => {
   assert.equal(TRIAL_LIVE, false, "pas d'essai public sans acceptation enregistrée");
   assert.equal(TRIAL_TERMS_ACCEPTANCE_ENABLED, false, "la case d'essai n'est pas branchée");
-  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.fr, "J'agis pour les besoins de mon activité professionnelle, mon organisation n'a pas déjà bénéficié d'un essai XVcache, et j'accepte les [conditions d'utilisation et de vente](https://xvcache.com/fr/conditions-utilisation/) de XVcache, dont l'article B5 bis (essai gratuit de 14 jours, sans carte, sans passage automatique au payant).");
-  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.en, "I am acting for my business, my organisation has not already had an XVcache trial, and I accept the XVcache [Terms of Use and Terms of Sale](https://xvcache.com/terms/), including Article B5 bis (14-day free trial, no card, no automatic switch to a paid plan).");
+  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.fr, "J'agis pour les besoins de mon activité professionnelle, mon organisation n'a pas déjà bénéficié d'un essai XVcache, et j'accepte les [conditions d'utilisation et de vente](https://xvcache.com/fr/conditions-utilisation/#cgv) de XVcache, dont l'article B5 bis (essai gratuit de 14 jours, sans carte, sans passage automatique au payant).");
+  assert.equal(TRIAL_TERMS_ACCEPTANCE_MESSAGE.en, "I am acting for my business, my organisation has not already had an XVcache trial, and I accept the XVcache [Terms of Use and Terms of Sale](https://xvcache.com/terms/#terms-of-sale), including Article B5 bis (14-day free trial, no card, no automatic switch to a paid plan).");
   // Le texte n'est envoyé ni dans Checkout ni dans createTrial (non branché).
   const form = checkoutSessionRequest({
     plan_id: "launch", price_id: PRICE_LAUNCH, client_reference_id: "xvc_ref_c4", expires_at: 1_900_000_000,

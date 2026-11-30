@@ -99,10 +99,10 @@ test("G-E1 / G-E2: when the trial is live (test override only), the prompt is So
   assert.equal(r.code, "CONSENT_REQUIRED");
   const prompt = (r as { consent_prompt?: string }).consent_prompt ?? "";
   assert.equal(prompt, trialConsentPrompt("fr"));
-  assert.equal(prompt, TRIAL_CONSENT_PROMPT_TEXTS.fr.replace("{terms_link}", ""));
+  assert.equal(prompt, TRIAL_CONSENT_PROMPT_TEXTS.fr.replace("{terms_link}", " (https://xvcache.com/fr/conditions-utilisation/#cgv)"));
   assert.doesNotMatch(prompt, /\d+\s*€|EUR|price|prix/i);
   const en = await requestUpgradeFlow({ trial: true, lang: "en" }, { trialLive: true });
-  assert.equal((en as { consent_prompt?: string }).consent_prompt, TRIAL_CONSENT_PROMPT_TEXTS.en.replace("{terms_link}", ""));
+  assert.equal((en as { consent_prompt?: string }).consent_prompt, TRIAL_CONSENT_PROMPT_TEXTS.en.replace("{terms_link}", " (https://xvcache.com/terms/#terms-of-sale)"));
 });
 
 test("G-E1: a trial key is not shown until Terms acceptance is recorded (date, time, version, email, company name)", async () => {

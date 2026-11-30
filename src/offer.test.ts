@@ -119,7 +119,7 @@ test("consent_prompt (Sophie 29/11 point 2): one price only, excl. VAT, monthly,
     assert.match(pr.consent_prompt, /RENO'LINE SARL/);
     assert.match(pr.consent_prompt, /no commitment/);
     assert.match(pr.consent_prompt, /end of the paid month/);
-    assert.match(pr.consent_prompt, /you confirm you are acting for your business and accept the Terms and the privacy policy\. \(yes \/ no\)$/);
+    assert.match(pr.consent_prompt, /you confirm you are acting for your business and accept the Terms \(https:\/\/xvcache\.com\/terms\/#terms-of-sale\) and the privacy policy \(https:\/\/xvcache\.com\/privacy\/\)\. \(yes \/ no\)$/);
     assert.match(pr.consent_prompt, /cancel/i);
     assert.match(pr.consent_prompt, /VAT/);
     assert.equal(pr.next_tool, "request_upgrade");
@@ -130,7 +130,7 @@ test("consent_prompt (Sophie 29/11 point 2): one price only, excl. VAT, monthly,
   assert.match(fr.consent_prompt, /au prix de 19 € HT par mois, prix de lancement garanti tant que l'abonnement Essentiel reste actif sans interruption \(TVA/);
   assert.equal((fr.consent_prompt.match(/\d+ €/g) ?? []).length, 1);
   assert.match(fr.consent_prompt, /sans engagement/);
-  assert.match(fr.consent_prompt, /En répondant oui, vous confirmez agir pour les besoins de votre activité professionnelle et accepter les CGV et la politique de confidentialité\. \(oui \/ non\)$/);
+  assert.match(fr.consent_prompt, /En répondant oui, vous confirmez agir pour les besoins de votre activité professionnelle et accepter les CGV \(https:\/\/xvcache\.com\/fr\/conditions-utilisation\/#cgv\) et la politique de confidentialité \(https:\/\/xvcache\.com\/fr\/confidentialite\/\)\. \(oui \/ non\)$/);
   assert.doesNotMatch(fr.consent_prompt, /Cabinet|démo|59 €/i);
   assert.doesNotMatch(fr.consent_prompt + fr.message_markdown, /essai|bientôt|prouve/i);
   assert.deepEqual(fr.consent_price, { plan_id: "launch", amount_eur_excl_vat: 19 });

@@ -160,11 +160,11 @@ export const TERMS_NOT_ACCEPTED_OPTIONS = Object.freeze([
  */
 export const TRIAL_TERMS_ACCEPTANCE_ENABLED = false; // not collected at createTrial; enforced on the key-link page
 export const TRIAL_TERMS_ACCEPTANCE_MESSAGE = Object.freeze({
-  fr: "J'agis pour les besoins de mon activité professionnelle, mon organisation n'a pas déjà bénéficié d'un essai XVcache, et j'accepte les [conditions d'utilisation et de vente](https://xvcache.com/fr/conditions-utilisation/) de XVcache, dont l'article B5 bis (essai gratuit de 14 jours, sans carte, sans passage automatique au payant).",
-  en: "I am acting for my business, my organisation has not already had an XVcache trial, and I accept the XVcache [Terms of Use and Terms of Sale](https://xvcache.com/terms/), including Article B5 bis (14-day free trial, no card, no automatic switch to a paid plan).",
+  fr: "J'agis pour les besoins de mon activité professionnelle, mon organisation n'a pas déjà bénéficié d'un essai XVcache, et j'accepte les [conditions d'utilisation et de vente](https://xvcache.com/fr/conditions-utilisation/#cgv) de XVcache, dont l'article B5 bis (essai gratuit de 14 jours, sans carte, sans passage automatique au payant).",
+  en: "I am acting for my business, my organisation has not already had an XVcache trial, and I accept the XVcache [Terms of Use and Terms of Sale](https://xvcache.com/terms/#terms-of-sale), including Article B5 bis (14-day free trial, no card, no automatic switch to a paid plan).",
 });
 /** Identifier stored with a trial Terms acceptance. Null until the Terms are published (G2). */
-export const TERMS_VERSION: string | null = null;
+export const TERMS_VERSION: string | null = "2026-11-30";
 /**
  * Arbitrages (b), (d) and recette point 3: a key is minted ONLY for a Checkout Session the server created (registered in
  * the store). Historic Payment Links, a fixed customer portal, an unknown client_reference_id: refused, no key; money
@@ -512,9 +512,18 @@ export const OFFER_TEXT_STATUS = "proposal, to be reviewed by Julien";
  * consent → request_upgrade → secure payment page given to the human). Never a Stripe Checkout URL (they expire).
  */
 export const SUBSCRIPTION_PAGE_URL: string | null = null;
-/** Sophie point 2: links of the consent sentence. null until the final public URLs exist (then the sentence shows them). */
-export const TERMS_URL: string | null = null;
-export const PRIVACY_URL: string | null = null;
+/** Sophie point 2: links of the consent sentence. Filled on 30/11/2026, once the public pages returned 200 (site commit a92e8f6). */
+export const TERMS_PAGES = Object.freeze({
+  fr: "https://xvcache.com/fr/conditions-utilisation/#cgv",
+  en: "https://xvcache.com/terms/#terms-of-sale",
+});
+export const PRIVACY_PAGES = Object.freeze({
+  fr: "https://xvcache.com/fr/confidentialite/",
+  en: "https://xvcache.com/privacy/",
+});
+/** Langue de référence (FR). Non null uniquement après un 200 en ligne. */
+export const TERMS_URL: string | null = TERMS_PAGES.fr;
+export const PRIVACY_URL: string | null = PRIVACY_PAGES.fr;
 /**
  * G1 (Sophie, 29/11/2026): TRIAL_LIVE must stay false while any of TERMS_VERSION, TERMS_URL or PRIVACY_URL is null.
  * TERMS_VERSION is not invented here; it stays null until the Terms are published.
@@ -532,14 +541,12 @@ export function assertTrialLiveAllowed(trialLive: boolean = TRIAL_LIVE): void {
     throw new Error("TRIAL_LIVE cannot be true while TERMS_VERSION, TERMS_URL or PRIVACY_URL is null");
   }
 }
-/** Public privacy pages already on xvcache.com; used on the key page while PRIVACY_URL is still null (G2). */
-export const PUBLIC_PRIVACY_PAGE = Object.freeze({
-  fr: "https://xvcache.com/fr/confidentialite/",
-  en: "https://xvcache.com/privacy/",
-});
+export const PUBLIC_PRIVACY_PAGE = PRIVACY_PAGES;
+export function termsPageUrl(lang: string): string {
+  return lang === "fr" ? TERMS_PAGES.fr : TERMS_PAGES.en;
+}
 export function privacyPageUrl(lang: string): string {
-  if (PRIVACY_URL && PRIVACY_URL.trim()) return PRIVACY_URL;
-  return lang === "fr" ? PUBLIC_PRIVACY_PAGE.fr : PUBLIC_PRIVACY_PAGE.en;
+  return lang === "fr" ? PRIVACY_PAGES.fr : PRIVACY_PAGES.en;
 }
 /** Public hosted MCP endpoint (already published in README / key page). The local server points to it for the qualified version. */
 export const HOSTED_MCP_URL = "https://mcp.xvcache.com/mcp";
@@ -796,8 +803,8 @@ export const CONSENT_PRICE_TEXTS = Object.freeze({
 });
 export function consentPrompt(lang: string | undefined, price: ConsentPrice, links: { terms?: string | null; privacy?: string | null } = {}): string {
   const fr = isFr(lang);
-  const terms = links.terms === undefined ? TERMS_URL : links.terms;
-  const privacy = links.privacy === undefined ? PRIVACY_URL : links.privacy;
+  const terms = links.terms === undefined ? (TERMS_URL ? termsPageUrl(fr ? "fr" : "en") : null) : links.terms;
+  const privacy = links.privacy === undefined ? (PRIVACY_URL ? privacyPageUrl(fr ? "fr" : "en") : null) : links.privacy;
   return (fr ? CONSENT_PROMPT_TEXTS.fr : CONSENT_PROMPT_TEXTS.en)
     .replace("{price}", CONSENT_PRICE_TEXTS[price.plan_id][fr ? "fr" : "en"])
     .replace("{terms_link}", terms ? ` (${terms})` : "")
@@ -813,7 +820,7 @@ export const TRIAL_CONSENT_PROMPT_TEXTS = Object.freeze({
 });
 export function trialConsentPrompt(lang: string | undefined, links: { terms?: string | null } = {}): string {
   const fr = isFr(lang);
-  const terms = links.terms === undefined ? TERMS_URL : links.terms;
+  const terms = links.terms === undefined ? (TERMS_URL ? termsPageUrl(fr ? "fr" : "en") : null) : links.terms;
   return (fr ? TRIAL_CONSENT_PROMPT_TEXTS.fr : TRIAL_CONSENT_PROMPT_TEXTS.en)
     .replace("{terms_link}", terms ? ` (${terms})` : "");
 }

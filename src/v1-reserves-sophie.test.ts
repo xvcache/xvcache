@@ -76,14 +76,16 @@ function listen(store: SubscriptionStore): Promise<{ base: string; close: () => 
 
 test("G1: TRIAL_LIVE cannot be true while TERMS_VERSION, TERMS_URL or PRIVACY_URL is null; the public constant stays false", () => {
   assert.equal(TRIAL_LIVE, false);
-  assert.equal(TERMS_VERSION, null);
-  assert.equal(TERMS_URL, null);
-  assert.equal(PRIVACY_URL, null);
-  assert.equal(trialLivePreconditionsMet(), false);
+  assert.equal(TERMS_VERSION, "2026-11-30");
+  assert.equal(TERMS_URL, "https://xvcache.com/fr/conditions-utilisation/#cgv");
+  assert.equal(PRIVACY_URL, "https://xvcache.com/fr/confidentialite/");
+  // Pages online since 30/11/2026: preconditions are met, but TRIAL_LIVE itself stays false (separate decision).
+  assert.equal(trialLivePreconditionsMet(), true);
+  assert.equal(trialLivePreconditionsMet(null, null, null), false);
   assert.equal(trialLivePreconditionsMet("v1", "https://xvcache.com/terms/", "https://xvcache.com/privacy/"), true);
   assert.equal(trialLivePreconditionsMet(null, "https://xvcache.com/terms/", "https://xvcache.com/privacy/"), false);
   assert.doesNotThrow(() => assertTrialLiveAllowed(false));
-  assert.throws(() => assertTrialLiveAllowed(true), /TERMS_VERSION, TERMS_URL or PRIVACY_URL is null/);
+  assert.doesNotThrow(() => assertTrialLiveAllowed(true));
 });
 
 test("G2: opt-out labels are Sophie's wording; privacy link is next to the commercial notice", async () => {
