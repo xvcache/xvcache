@@ -265,9 +265,10 @@ function compareMoney(entry: PriceTableEntry, amount: number | undefined, curren
  * Check a verified `checkout.session.completed` event against the price table.
  * Never calls the Stripe API. When `line_items` is missing, matching uses
  * `metadata.price_id` / `metadata.lookup_key` if present, otherwise
- * `amount_total` + `currency` (limitation: `amount_total` may include tax,
- * so the table must list the charged total in that case; two plans with the
- * same amount and currency cannot be distinguished without a price id).
+ * the amount charged before tax (`amount_total` minus
+ * `total_details.amount_tax`) + `currency` (the table lists prices excl. VAT;
+ * two plans with the same amount and currency cannot be distinguished without
+ * a price id).
  */
 export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPlan?: string; /** price ids of the session's subscription, from customer.subscription.* already received */ subscriptionPriceIds?: string[] } = {}): PriceCheck {
   if (!load.ok) return { ok: false, reason: load.reason };
@@ -282,6 +283,11 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
   const metaPrice = typeof meta.price_id === "string" && meta.price_id.trim() ? meta.price_id.trim() : undefined;
   const metaLookup = typeof meta.lookup_key === "string" && meta.lookup_key.trim() ? meta.lookup_key.trim() : undefined;
   const amountTotal = Number.isInteger(session.amount_total) ? session.amount_total as number : undefined;
+  // Julien 30/11 17h01: prices excl. VAT + automatic tax. The table holds the price BEFORE tax, so a paid session is
+  // compared on the amount actually charged excluding tax: amount_total minus total_details.amount_tax (a discount stays
+  // deducted, so a 100 % discount is still an amount_mismatch). Never on the taxed total.
+  const amountTax = Number.isInteger(session.total_details?.amount_tax) ? session.total_details.amount_tax as number : 0;
+  const amountExclTax = amountTotal !== undefined ? amountTotal - amountTax : undefined;
   const currency = typeof session.currency === "string" ? session.currency.trim().toLowerCase() : undefined;
 
   const lines = asLines(session);
@@ -333,7 +339,7 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
     const line = lines[0];
     price_id = linePriceId(line) ?? metaPrice;
     lookup_key = lineLookup(line) ?? metaLookup;
-    amount = lineAmount(line) ?? amountTotal;
+    amount = lineAmount(line) ?? amountExclTax;
     curr = lineCurrency(line) ?? currency;
     // S1.e: the session currency must agree with the line currency (no silent precedence of the line).
     if (currency && curr && currency !== curr) {
@@ -347,7 +353,7 @@ export function checkPaidCheckout(evt: Obj, load: PriceTableLoad, o: { pairingPl
     // No line_items in the event — do not call the Stripe API.
     price_id = metaPrice;
     lookup_key = metaLookup;
-    amount = amountTotal;
+    amount = amountExclTax;
     curr = currency;
     if (price_id || lookup_key) {
       entry = findEntry(table, price_id, lookup_key);

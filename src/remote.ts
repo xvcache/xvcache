@@ -88,7 +88,7 @@ function checkoutReturnPage(which: "cancel" | CheckoutDoneState): string {
 export const HASH_RE = /^[0-9a-fA-F]{64}$/;
 export const MAX_LABEL = 120;
 const PDF_TTL_MS = 24 * 3600 * 1000;
-/** Same version as package.json (0.2.x line); the hosted server is not released yet. */
+/** Same version as package.json (served by /healthz and initialize). */
 const VERSION: string = (() => {
   try { return (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version; } catch { return "0.0.0"; }
 })();

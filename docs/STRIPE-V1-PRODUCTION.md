@@ -383,9 +383,11 @@ Cas R4 — conversion (Julien 16h09) : pendant un essai, `request_trial_conversi
 ## 3. Prix (configuration, pas de code)
 - Table de prix (`XVCACHE_STRIPE_PRICE_TABLE` ou `_JSON`) : une ligne par offre, `amount`, `currency: "eur"`, `interval: "month"`.
 - Bac à sable recette : Essentiel 29 € = `price_1UfGnFCz8d2UHOH9Z8NL4LxY`, lancement 19 € = `price_1UfGnHCz8d2UHOH9ZH4Lo7Kz`. Production : prix live équivalents, créés par un humain.
+- Prix **HT** avec TVA automatique (Julien 30/11 17h01) : la table liste les montants HT (2900, 1900). Le contrôle du webhook compare `amount_total − total_details.amount_tax` (montant HT réellement facturé) ; 19 € HT + TVA FR 20 % = 22,80 € TTC est accepté.
 - Le serveur refuse de créer une session si la ligne ne respecte pas EUR / montant V1 / mensuel, et ignore (alerte) tout événement d'abonnement dont le prix Stripe a dérivé (montant, devise, récurrence).
 
 ## 4. Sessions créées par le serveur
+- TVA (Julien 30/11 17h01) : `automatic_tax[enabled]=true`, `billing_address_collection=required` (adresse = lieu de taxation) ; avec un client existant, `customer_update[address]=auto`.
 - Mode `subscription`, `allowed_payment_method_types[0]=card` (carte seule ; `payment_method_types` n'est plus accepté par Stripe), `expires_at` = +30 min (minimum Stripe 30 min, maximum 24 h).
 - Lancement : réservation atomique avant l'appel (abonnements lancement actifs + réservations ouvertes ≤ 50). Libérée seulement par `checkout.session.expired` / `async_payment_failed`, ou si Stripe n'a pas pu créer la session.
 - Essai (Julien 16h23) : **plus de session Checkout**. Client puis abonnement créés par l'API, l'abonnement naît avec `cancel_at_period_end=true` (section 2 decies) ; la clé part par e-mail. Les anciennes sessions d'essai (`payment_method_collection=if_required`, `subscription_data[trial_period_days]=14`…) restent reconnues par le webhook, avec l'annulation posée après coup (2 octies).

@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased — V1 launch seats + 14-day trial (local branch feat/v1-places-essai, not published, not deployed)
+## 0.4.0 — not published yet (prepared 2026-11-30, local branch prep/v1-deploy)
+
+V1 of the hosted subscription, sale still closed: `payment_live` stays false, the trial stays closed and `request_upgrade` / `start_trial` answer that sales are not open yet. Contains the entries below (launch seats, trial keys) and:
+
+- **Version** 0.4.0 in `package.json`, `server.json`, the local server's `initialize`, and the hosted `/healthz` and `initialize` (read from `package.json`).
+- **Terms links**: Terms version `2026-11-30`, links to the Terms of Sale and Privacy pages in French and English.
+- **Prices excluding VAT, automatic tax**: every server Checkout session sets `automatic_tax[enabled]=true` and `billing_address_collection=required` (`customer_update[address]=auto` with an existing customer). The webhook price check compares the amount charged before tax (`amount_total` minus `total_details.amount_tax`) with the price table, never the taxed total.
+- **Operator test purchase (A6)**: `xvcache-remote --a6-checkout --email <XVCACHE_A6_TEST_EMAIL>` creates one paid server session without a trial; a live restricted key needs `XVCACHE_STRIPE_ALLOW_LIVE_KEY=1`; no public route.
+- **Key email outbox**: `XVCACHE_KEY_EMAIL=outbox` writes the key-link email as a 0600 JSON file in `<data>/outbox/` instead of sending it.
+- **Public texts**: no payment or timestamp provider brand name in the V1 offer, trial and consent messages.
+
+### V1 launch seats + 14-day trial
 
 - **Launch seats (50)**: a seat is taken at the first successful payment (amount > 0, EUR) of a `launch` subscription, inside the same serialised store transaction as the Stripe event id: the cap holds under concurrent webhooks and replays count once. When no seat is left, the paid checkout is refused (HTTP 200, `rejected: launch_seats_full`, no key) and listed for the operator; `request_upgrade(plan_id=launch)` answers `LAUNCH_SEATS_FULL` before any payment link. A seat is released at termination; the moment (effective end of the paid period, `LAUNCH_SEAT_RELEASE_POLICY = "period_end"`) is one switch in `src/v1-rules.ts` (open point). A failed payment or a 0 € trial invoice never takes a seat. `plans.json`: `seats_reassignable` is now `true`.
 - **14-day trial in V1**: trial keys never take a seat; trial → paid takes one at the first real payment. PDF access after the end of a trial key: `TRIAL_PDF_ACCESS_DAYS = 90` (store option `trialPdfAccessDays`; open point). Public announcement gated by `TRIAL_LIVE = false`.
@@ -8,7 +19,7 @@
 - **Cabinet not sold in V1**: paid Cabinet checkouts are refused (`plan_not_on_sale`), `request_upgrade(plan_id=cabinet)` answers `PLAN_UNKNOWN`.
 - **Hosted, simulated TSA**: a test guarantees the hosted server never prints "QUALIFIÉ EIDAS : oui" / "QUALIFIED EIDAS: yes" for a simulated timestamp.
 
-## Unreleased (merged into feat/v1-places-essai) — trial keys (local branch feat/cle-essai-14j, not published, not deployed)
+### Trial keys (merged from feat/cle-essai-14j)
 
 - **Trial keys that stop by themselves (server side)**: `SubscriptionRecord.expires_at` (optional; absent = no expiry, existing keys unchanged). A `trialing` key past `expires_at` gets `TRIAL_EXPIRED` on `certify_document` / `certify_hash` (FR/EN text, draft to be validated). No automatic switch to a paid plan. `verify_document` / `verify_proof` still need no key. `get_report_pdf` / `get_usage` stay available for 90 days after the end of a trial key (expiry or revocation); paid keys unchanged.
 - **Operator commands** (on the server, not over HTTP): `xvcache-remote --create-trial-key [--days 14] [--quota 30] [--note text]` (key printed once on stdout, end date on stderr), `--revoke-key <k_id | hash prefix | key> [--reason text]` (status canceled, timestamped `operator_log`), `--list-keys` (id, status, plan, expires_at, quota; no key, no full hash, no email). The trial quota is stored but, like every quota since 23/11/2026, not enforced.

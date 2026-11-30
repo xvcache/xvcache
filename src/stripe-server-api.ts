@@ -7,7 +7,7 @@
  * - Every request the server would ever send is built by the pure functions below, so the exact endpoint list is tested
  *   against RESTRICTED_KEY_ENDPOINTS (no refund endpoint: refunds stay human, Julien 24/11).
  */
-import { LAUNCH_CHECKOUT, CHECKOUT_CONSENT, checkoutTermsAcceptanceMessage, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES, TRIAL_DAYS, TRIAL_STRIPE_REQUIREMENTS } from "./v1-rules.js";
+import { LAUNCH_CHECKOUT, CHECKOUT_CONSENT, CHECKOUT_TAX, checkoutTermsAcceptanceMessage, STRIPE_CHECKOUT_EXPIRY_LIMITS_MINUTES, TRIAL_DAYS, TRIAL_STRIPE_REQUIREMENTS } from "./v1-rules.js";
 
 export const STRIPE_RESTRICTED_KEY_ENV = "XVCACHE_STRIPE_RESTRICTED_KEY";
 
@@ -184,6 +184,12 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
       f["customer_update[name]"] = "auto";
       f["customer_update[address]"] = "auto";
     }
+  }
+  // Julien 30/11 17h01: prices excl. VAT + automatic tax; the billing address is the tax location (always collected).
+  if (CHECKOUT_TAX.automaticTax) {
+    f["automatic_tax[enabled]"] = "true";
+    f.billing_address_collection = CHECKOUT_TAX.billingAddressCollection;
+    if (p.customer) f["customer_update[address]"] = "auto";
   }
   for (const [k, v] of Object.entries(p.metadata)) { f[`metadata[${k}]`] = v; f[`subscription_data[metadata][${k}]`] = v; }
   if (p.trial) {

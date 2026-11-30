@@ -127,6 +127,13 @@ export const LAUNCH_CHECKOUT = Object.freeze({ expiresMinutes: 30, paymentMethod
  */
 export const CHECKOUT_CONSENT = Object.freeze({ termsOfService: "required" as const, taxIdCollection: true });
 /**
+ * Julien 30/11 17h01: the live prices are excl. VAT (Essentiel 29, launch 19) with automatic tax switched on in the payment
+ * provider (≈ €22.80 incl. VAT for 19 € in France). Every server session asks for automatic tax and always collects the
+ * billing address (the tax location); with an existing customer the collected address replaces the saved one.
+ * The price check compares the amount BEFORE tax (amount_subtotal) with the table, never the taxed total.
+ */
+export const CHECKOUT_TAX = Object.freeze({ automaticTax: true, billingAddressCollection: "required" as const });
+/**
  * Stripe custom_text[terms_of_service_acceptance][message] (Sophie, relecture lot CGV c41de37, C3).
  * Chosen from the session locale; default EN when locale is missing or "auto".
  */
