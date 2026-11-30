@@ -316,8 +316,9 @@ test("the local site build uses the not-open-yet trial titles, CTA, A-9 variant 
   assert.equal(terms.includes("The organisation's name is requested before the key is shown (point 7)."), true);
   const privacyFr = unescHtml(await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8"));
   const privacyEn = await fs.readFile(path.join(site, "privacy", "index.html"), "utf8");
-  assert.equal(privacyFr.includes("Pour les exercer ou faire supprimer vos données, écrivez à contact@xvcache.com."), true);
-  assert.equal(privacyEn.includes("To exercise them, or to have your data deleted, write to contact@xvcache.com."), true);
+  // Pages légales définitives du 30/11/2026 (site a92e8f6) : phrase raccourcie par Sophie.
+  assert.equal(privacyFr.includes("Pour les exercer, écrivez à contact@xvcache.com."), true);
+  assert.equal(privacyEn.includes("To exercise them, write to contact@xvcache.com."), true);
   const plans = JSON.parse(await fs.readFile(path.join(site, "plans.json"), "utf8"));
   assert.equal(plans.payment_live, false);
   const byId = Object.fromEntries(plans.plans.map((pl: { id: string; status?: string; availability?: string }) => [pl.id, pl]));

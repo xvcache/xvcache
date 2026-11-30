@@ -339,7 +339,7 @@ test("the local site build no longer contains the « Je veux tester » form", as
   await assert.rejects(fs.access(path.join(site, "fr", "tester", "merci", "index.html")));
   await assert.rejects(fs.access(path.join(site, "assets", "tryform.js")));
   const privacyFr = await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8");
-  assert.match(privacyFr, /Essai gratuit/);
+  assert.match(privacyFr, /[Ee]ssai gratuit/); // pages légales définitives du 30/11/2026 : « L'essai gratuit … »
   assert.doesNotMatch(privacyFr, /Formulaire de demande de démonstration/);
   assert.doesNotMatch(privacyFr, /À VALIDER/);
   assert.match(privacyFr, /3 ans après votre dernier contact avec nous/);
