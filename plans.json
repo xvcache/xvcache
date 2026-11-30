@@ -55,7 +55,7 @@
         "placeholder": false,
         "display": "€29 excl. VAT / month",
         "label": "monthly subscription; professional price",
-        "note": "VAT is added on top (Stripe Tax); reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
+        "note": "VAT is added on top; reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
         "tax": "HT",
         "period": "month"
       },
@@ -117,7 +117,7 @@
         "placeholder": false,
         "display": "€59 excl. VAT / month",
         "label": "monthly subscription; professional price",
-        "note": "VAT is added on top (Stripe Tax); reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
+        "note": "VAT is added on top; reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
         "tax": "HT",
         "period": "month"
       },
@@ -179,7 +179,7 @@
         "placeholder": false,
         "display": "€19 excl. VAT / month for Essentiel, within the limit of 50 places (one per organisation), for as long as the Essentiel subscription stays active without interruption",
         "label": "monthly subscription; professional price",
-        "note": "VAT is added on top (Stripe Tax); reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
+        "note": "VAT is added on top; reverse charge for EU businesses with a valid VAT number. Cancellation from the customer portal takes effect at the end of the paid month.",
         "tax": "HT",
         "period": "month"
       },
@@ -374,7 +374,7 @@
       "method": "human_approval_via_stripe",
       "live": false,
       "checkout_url": null,
-      "note": "request_upgrade needs human_confirmed=true and the human's exact words (consent_quote). It then returns a Stripe Checkout link once the dedicated XVcache Stripe account is connected; until then it returns BILLING_UNAVAILABLE. No link is live today."
+      "note": "request_upgrade needs human_confirmed=true and the human's exact words (consent_quote). It then returns a secure checkout link once the dedicated XVcache payment account is connected; until then it returns BILLING_UNAVAILABLE. No link is live today."
     },
     "later": {
       "method": "x402",

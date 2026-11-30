@@ -338,22 +338,21 @@ test("the local site build no longer contains the « Je veux tester » form", as
   await assert.rejects(fs.access(path.join(site, "try", "thanks", "index.html")));
   await assert.rejects(fs.access(path.join(site, "fr", "tester", "merci", "index.html")));
   await assert.rejects(fs.access(path.join(site, "assets", "tryform.js")));
-  const privacyFr = await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8");
-  assert.match(privacyFr, /[Ee]ssai gratuit/); // pages légales définitives du 30/11/2026 : « L'essai gratuit … »
+  // Pages légales définitives du 30/11/2026 (site a92e8f6) : texte visible (balises retirées), sans nom de prestataire.
+  const visibleText = (h: string) => unescHtml(h.replace(/<[^>]+>/g, "")).replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  const privacyFr = visibleText(await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8"));
+  assert.match(privacyFr, /[Ee]ssai gratuit/);
   assert.doesNotMatch(privacyFr, /Formulaire de demande de démonstration/);
   assert.doesNotMatch(privacyFr, /À VALIDER/);
   assert.match(privacyFr, /3 ans après votre dernier contact avec nous/);
-  assert.match(privacyFr, /Nous pouvons vous contacter par e-mail ou par téléphone pendant et après l'essai/);
+  assert.match(privacyFr, /nous pourrons vous contacter par e-mail ou par téléphone, pendant et après l'essai/);
   assert.match(privacyFr, /liste d'opposition/);
-  assert.match(privacyFr, /OVH SAS/);
-  assert.match(privacyFr, /Cloudflare Email Sending/);
   assert.match(privacyFr, /gestion technique des essais/);
-  assert.match(privacyFr, /art\. B11 des CGV/);
-  assert.match(privacyFr, /adhésion de ces sociétés au Data Privacy Framework/);
   assert.match(privacyFr, /art\. 14 du RGPD/);
   assert.match(privacyFr, /contact@xvcache\.com/);
-  const privacyEn = await fs.readFile(path.join(site, "privacy", "index.html"), "utf8");
+  const privacyEn = visibleText(await fs.readFile(path.join(site, "privacy", "index.html"), "utf8"));
   assert.match(privacyEn, /objection list/);
   assert.match(privacyEn, /Art\. 14 GDPR/);
-  assert.match(privacyEn, /participation in the EU-US Data Privacy Framework/);
+  assert.match(privacyEn, /Data Privacy Framework/);
+  for (const t of [privacyFr, privacyEn]) assert.doesNotMatch(t, /Cloudflare|Stripe|OVH|FreeTSA|OpenTimestamps|Certigna/);
 });

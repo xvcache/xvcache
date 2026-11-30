@@ -2325,7 +2325,7 @@ export class SubscriptionStore {
       const rec = data.subscriptions.find((r) => r.key_hash === key_hash);
       const sub = rec?.stripe_subscription;
       if (!rec || !sub || rec.status !== "trialing" || rec.expires_at) {
-        return toolError("NOT_IN_TRIAL", "Only a Stripe trial subscription can be continued this way.", false, "Tell the human in one sentence that there is nothing to do for this key.");
+        return toolError("NOT_IN_TRIAL", "Only a trial subscription can be continued this way.", false, "Tell the human in one sentence that there is nothing to do for this key.");
       }
       const nowIso = this.now().toISOString();
       const base = { trial_subscription: sub, lang: rec.default_lang ?? "fr", ...(rec.stripe_customer ? { customer: rec.stripe_customer } : {}), ...(rec.trial_end_at ? { trial_end_at: rec.trial_end_at } : {}) };

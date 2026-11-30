@@ -314,8 +314,8 @@ test("the local site build uses the not-open-yet trial titles, CTA, A-9 variant 
   assert.equal(cgv.includes("le Client indique la dénomination de son organisation et déclare"), true);
   const terms = await fs.readFile(path.join(site, "terms", "index.html"), "utf8");
   assert.equal(terms.includes("The organisation's name is requested before the key is shown (point 7)."), true);
-  const privacyFr = unescHtml(await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8"));
-  const privacyEn = await fs.readFile(path.join(site, "privacy", "index.html"), "utf8");
+  const privacyFr = unescHtml((await fs.readFile(path.join(site, "fr", "confidentialite", "index.html"), "utf8")).replace(/<[^>]+>/g, ""));
+  const privacyEn = unescHtml((await fs.readFile(path.join(site, "privacy", "index.html"), "utf8")).replace(/<[^>]+>/g, ""));
   // Pages légales définitives du 30/11/2026 (site a92e8f6) : phrase raccourcie par Sophie.
   assert.equal(privacyFr.includes("Pour les exercer, écrivez à contact@xvcache.com."), true);
   assert.equal(privacyEn.includes("To exercise them, write to contact@xvcache.com."), true);

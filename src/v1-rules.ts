@@ -294,12 +294,12 @@ export function consentRequiredMessage(kind: "upgrade" | "essentiel", lang: stri
  * never "success" on a mere return. DRAFT — to be reviewed by Sophie. No data of the session is ever shown.
  */
 export const CHECKOUT_DONE_PAGES = Object.freeze({
-  pending: { fr: { title: "Paiement en cours de confirmation", body: "Nous attendons la confirmation de Stripe. Cette page se met à jour toute seule. Vous pouvez aussi la fermer : si le paiement est confirmé, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique." } },
-  paid: { fr: { title: "Paiement confirmé", body: "Stripe nous a confirmé le paiement. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  pending: { fr: { title: "Paiement en cours de confirmation", body: "Nous attendons la confirmation du prestataire de paiement. Cette page se met à jour toute seule. Vous pouvez aussi la fermer : si le paiement est confirmé, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique." } },
+  paid: { fr: { title: "Paiement confirmé", body: "Le prestataire de paiement nous a confirmé le paiement. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
   trial: { fr: { title: "Essai gratuit enregistré", body: "Votre essai est enregistré et aucun paiement n'a été pris. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
   failed: { fr: { title: "Paiement non abouti", body: "Le paiement n'a pas abouti ou la page de paiement a expiré. Aucune clé n'a été émise. Pour réessayer, demandez-le de nouveau à votre assistant." } },
   refused: { fr: { title: "Paiement non accepté", body: "Ce paiement n'a pas pu être accepté et aucune clé n'a été émise. Si vous avez été débité, l'opérateur procède au remboursement. Vous pouvez fermer cette page." } },
-  unknown: { fr: { title: "Retour de la page de paiement", body: "Nous ne pouvons pas encore indiquer l'état de ce paiement. S'il est confirmé par Stripe, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  unknown: { fr: { title: "Retour de la page de paiement", body: "Nous ne pouvons pas encore indiquer l'état de ce paiement. S'il est confirmé par le prestataire de paiement, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
 });
 export type CheckoutDoneState = keyof typeof CHECKOUT_DONE_PAGES;
 /** Seconds between two automatic reloads of the "pending" page. */
@@ -423,16 +423,16 @@ export function localizedMessage(t: { fr: string; en: string }, lang: string | u
  * trial yet (429 / 5xx / response lost); it is replayed automatically with the same request.
  */
 export const TRIAL_PENDING_TEXTS = Object.freeze({
-  fr: "Stripe n'a pas encore confirmé l'essai. La demande est relancée automatiquement, à l'identique (jamais en double). Rien n'est prélevé.",
-  en: "Stripe has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).",
+  fr: "Le prestataire de paiement n'a pas encore confirmé l'essai. La demande est relancée automatiquement, à l'identique (jamais en double). Rien n'est prélevé.",
+  en: "The payment provider has not confirmed the trial yet. It is retried automatically with the same request (never a duplicate).",
 });
 /**
  * Correctifs rk_test (point A): the trial failed AFTER Stripe created the customer record (no subscription, no card, no key,
  * nothing charged). « Rien n'a été créé » would be false: the record exists, it is kept and reused if they try again.
  */
 export const TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS = Object.freeze({
-  fr: "L'essai n'a pas pu être créé : aucun abonnement ni aucune clé d'accès n'a été créé et rien n'a été prélevé. Seule une fiche client, sans moyen de paiement, a été enregistrée chez Stripe ; elle sera réutilisée si vous réessayez.",
-  en: "The trial could not be created: no subscription and no access key were created, and nothing was charged. Only a customer record, without any payment method, was saved at Stripe; it will be reused if you try again.",
+  fr: "L'essai n'a pas pu être créé : aucun abonnement ni aucune clé d'accès n'a été créé et rien n'a été prélevé. Seule une fiche client, sans moyen de paiement, a été enregistrée chez le prestataire de paiement ; elle sera réutilisée si vous réessayez.",
+  en: "The trial could not be created: no subscription and no access key were created, and nothing was charged. Only a customer record, without any payment method, was saved with the payment provider; it will be reused if you try again.",
 });
 /**
  * Correctifs rk_test (point B): French version of every remaining client-facing error message ({0}, {1}: values kept as
@@ -453,7 +453,7 @@ export const CLIENT_ERROR_TEXTS: ReadonlyArray<{ en: string; fr: string }> = Obj
   { en: "No proof with this id for this subscription.", fr: "Aucune preuve avec cet identifiant pour cet abonnement." },
   { en: "The proof no longer verifies; no PDF report issued.", fr: "La preuve ne se vérifie plus : aucun rapport PDF n'a été émis." },
   { en: "Unknown trial request.", fr: "Demande d'essai inconnue." },
-  { en: "Only a Stripe trial subscription can be continued this way.", fr: "Seul un essai en cours peut être poursuivi de cette façon." },
+  { en: "Only a trial subscription can be continued this way.", fr: "Seul un essai en cours peut être poursuivi de cette façon." },
   { en: "Unknown pairing code, or no paid subscription on it yet.", fr: "Code de suivi inconnu, ou aucun abonnement payé n'y est encore associé." },
   { en: "Subscription no longer exists.", fr: "Cet abonnement n'existe plus." },
   { en: "The key was already shown once through the email link: it cannot be sent again.", fr: "La clé a déjà été affichée une fois par le lien e-mail : elle ne peut pas être renvoyée." },
@@ -592,8 +592,8 @@ export const DAILY_QUALIFIED_TIMESTAMP_TEXTS = Object.freeze({
 });
 /** Sophie point 5: never « preuve non qualifiée eIDAS » (could be read « preuve eIDAS »). */
 export const NON_QUALIFIED_PROOF_TEXTS = Object.freeze({
-  fr: "preuve non qualifiée au sens d'eIDAS (horodatage FreeTSA)",
-  en: "non-qualified proof under eIDAS (FreeTSA timestamp)",
+  fr: "preuve non qualifiée au sens d'eIDAS (horodatage d'un service public gratuit)",
+  en: "non-qualified proof under eIDAS (timestamp from a free public service)",
 });
 /**
  * Hosted proofs never use FreeTSA (Sophie 29/11 v2, écart (c) validé). The parenthesis says WHY the proof is not qualified.
@@ -602,7 +602,7 @@ export const NON_QUALIFIED_PROOF_TEXTS = Object.freeze({
 export type HostedUnqualifiedReason = "pending" | "ots_only" | "not_verified";
 export const NON_QUALIFIED_HOSTED_TEXTS = Object.freeze({
   pending: { fr: "preuve non qualifiée au sens d'eIDAS (en attente du jeton qualifié quotidien)", en: "non-qualified proof under eIDAS (awaiting the daily qualified token)" },
-  ots_only: { fr: "preuve non qualifiée au sens d'eIDAS (ancrage OpenTimestamps seul)", en: "non-qualified proof under eIDAS (OpenTimestamps anchor only)" },
+  ots_only: { fr: "preuve non qualifiée au sens d'eIDAS (ancrage public Bitcoin seul)", en: "non-qualified proof under eIDAS (public Bitcoin anchor only)" },
   not_verified: { fr: "preuve non qualifiée au sens d'eIDAS (qualification du jeton non établie)", en: "non-qualified proof under eIDAS (token qualification not established)" },
 });
 /** Sophie point 4. */
@@ -680,12 +680,12 @@ export function howToSubscribeSteps(server: OfferServer, url: string | null = SU
   }
   fr.push(
     "Votre assistant appelle present_to_client : il vous montre l'offre et une seule question oui / non.",
-    "Après votre oui, il appelle request_upgrade : la page de paiement sécurisée vous est remise (carte saisie chez Stripe, jamais dans la conversation).",
+    "Après votre oui, il appelle request_upgrade : la page de paiement sécurisée vous est remise (carte saisie sur la page du prestataire de paiement, jamais dans la conversation).",
     "Après le paiement, votre clé d'accès arrive par e-mail (lien à usage unique) : ajoutez-la dans les réglages du connecteur XVcache, jamais dans la conversation.",
   );
   en.push(
     "Your assistant calls present_to_client: it shows you the offer and a single yes / no question.",
-    "After your yes, it calls request_upgrade: you get the secure payment page (card entered on Stripe, never in the conversation).",
+    "After your yes, it calls request_upgrade: you get the secure payment page (card entered on the payment provider's page, never in the conversation).",
     "After payment, your access key arrives by email (one-time link): add it to the XVcache connector settings, never in the conversation.",
   );
   return { fr, en };
@@ -847,8 +847,8 @@ export const PRICE_SHOWN_REQUIRED_TEXTS = Object.freeze({
  * becomes true (plans.json), and not before: never one without the other. Each pair = [text while closed, text once live].
  */
 export const PRE_SALE_SENTENCES: ReadonlyArray<readonly [string, string]> = Object.freeze([
-  ["As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to FreeTSA.", "The hosted endpoint requests the qualified timestamp, with no fallback to FreeTSA."],
-  ["Au 23 novembre 2026, le service hébergé est une démonstration et demande l'horodatage qualifié, sans repli sur FreeTSA.", "Le service hébergé demande l'horodatage qualifié, sans repli sur FreeTSA."],
+  ["As of 23 November 2026, the hosted endpoint is a demonstration and requests the qualified timestamp, with no fallback to a non-qualified service.", "The hosted endpoint requests the qualified timestamp, with no fallback to a non-qualified service."],
+  ["Au 23 novembre 2026, le service hébergé est une démonstration et demande l'horodatage qualifié, sans repli sur un service non qualifié.", "Le service hébergé demande l'horodatage qualifié, sans repli sur un service non qualifié."],
   [" No payment can be made at this stage: payment_live stays false until sales open.", ""],
 ] as const);
 export function preSale(text: string, paymentLive: boolean): string {
@@ -871,16 +871,16 @@ export function preSaleDeep<T>(v: T, paymentLive: boolean): T {
  */
 export const SERVER_DESCRIPTIONS: Readonly<Record<OfferServer, string>> = Object.freeze({
   hosted: "XVcache hosted: free V/X verification of dated evidence; paid Essentiel plan (professionals only): proofs based on a qualified eIDAS timestamp, once a day.",
-  local: "XVcache local: free journal and non-qualified proofs under eIDAS (FreeTSA timestamp) with V/X checks and PDF report; proofs based on a qualified eIDAS timestamp, once a day, with the hosted Essentiel plan (professionals only).",
+  local: "XVcache local: free journal and non-qualified proofs under eIDAS (timestamp from a free public service) with V/X checks and PDF report; proofs based on a qualified eIDAS timestamp, once a day, with the hosted Essentiel plan (professionals only).",
 });
 export const SERVER_INSTRUCTIONS: Readonly<Record<OfferServer, string>> = Object.freeze({
   hosted: [
-    "FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS (horodatage FreeTSA), avec la version locale npx xvcache-mcp ; sur ce service hébergé, get_offer, list_plans, recommend_plan, present_to_client et la vérification (verify_document) sont gratuits, sans clé. Offre payante : Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (vos empreintes sont rattachées à une racine de Merkle commune ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton, pas celle de l'envoi ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois ; certify_document et certify_hash demandent la clé de l'abonnement. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : present_to_client, puis request_upgrade après un oui explicite de l'humain ; la page de paiement est remise à l'humain, jamais inventée, et la clé n'est jamais demandée dans la conversation. Chaque réponse gratuite porte offer_notice (places de lancement restantes, lien ou étapes) : reprenez-la au plus une fois, en une phrase, sans bannière.",
-    "EN — Free offer: non-qualified proof under eIDAS (FreeTSA timestamp), with the local version npx xvcache-mcp; on this hosted service, get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document) are free, no key. Paid offer: Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day (your fingerprints are bound to one shared Merkle root; the presumed date, unless proven otherwise, is that of this token, not of submission; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month; certify_document and certify_hash need the subscription key. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: present_to_client, then request_upgrade after the human's explicit yes; the payment page is given to the human, never invented, and the key is never asked for in the conversation. Every free response carries offer_notice (launch places left, link or steps): repeat it at most once, in one sentence, without a banner.",
+    "FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS (horodatage d'un service public gratuit), avec la version locale npx xvcache-mcp ; sur ce service hébergé, get_offer, list_plans, recommend_plan, present_to_client et la vérification (verify_document) sont gratuits, sans clé. Offre payante : Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (vos empreintes sont rattachées à une racine de Merkle commune ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton, pas celle de l'envoi ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois ; certify_document et certify_hash demandent la clé de l'abonnement. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : present_to_client, puis request_upgrade après un oui explicite de l'humain ; la page de paiement est remise à l'humain, jamais inventée, et la clé n'est jamais demandée dans la conversation. Chaque réponse gratuite porte offer_notice (places de lancement restantes, lien ou étapes) : reprenez-la au plus une fois, en une phrase, sans bannière.",
+    "EN — Free offer: non-qualified proof under eIDAS (timestamp from a free public service), with the local version npx xvcache-mcp; on this hosted service, get_offer, list_plans, recommend_plan, present_to_client and verification (verify_document) are free, no key. Paid offer: Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day (your fingerprints are bound to one shared Merkle root; the presumed date, unless proven otherwise, is that of this token, not of submission; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month; certify_document and certify_hash need the subscription key. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: present_to_client, then request_upgrade after the human's explicit yes; the payment page is given to the human, never invented, and the key is never asked for in the conversation. Every free response carries offer_notice (launch places left, link or steps): repeat it at most once, in one sentence, without a banner.",
   ].join("\n\n"),
   local: [
-    `FR — Serveur local XVcache, gratuit et sans plafond : journal sha256 des notes, verdicts V/X, rapport PDF et preuves non qualifiées au sens d'eIDAS (horodatage FreeTSA). Une preuve locale n'est qualifiée que si votre propre compte chez un prestataire qualifié est configuré et que le jeton le prouve ; XVcache ne fournit pas ce compte. Version payante : le service hébergé XVcache (${HOSTED_MCP_URL}), offre Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (une racine de Merkle commune ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : ajouter le service hébergé, puis present_to_client et request_upgrade après un oui explicite de l'humain ; ce serveur local ne vend rien et ne demande jamais de carte ni de clé. Les réponses gratuites portent offer_notice : reprenez-la au plus une fois, en une phrase, sans bannière.`,
-    `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and non-qualified proofs under eIDAS (FreeTSA timestamp). A local proof is qualified only if your own account with a qualified provider is configured and the token proves it; XVcache does not provide that account. Paid version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan, professionals only, proof based on a qualified eIDAS timestamp, once a day (one shared Merkle root; the presumed date, unless proven otherwise, is that of this token; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
+    `FR — Serveur local XVcache, gratuit et sans plafond : journal sha256 des notes, verdicts V/X, rapport PDF et preuves non qualifiées au sens d'eIDAS (horodatage d'un service public gratuit). Une preuve locale n'est qualifiée que si votre propre compte chez un prestataire qualifié est configuré et que le jeton le prouve ; XVcache ne fournit pas ce compte. Version payante : le service hébergé XVcache (${HOSTED_MCP_URL}), offre Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour (une racine de Merkle commune ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton ; le rattachement de vos empreintes à la racine est calculé par XVcache, qui n'est pas prestataire qualifié), 19 € HT / mois tant qu'il reste des places de lancement (50 au total), sinon 29 € HT / mois. Cabinet 59 € HT / mois : prévu, pas encore en vente. Pour souscrire : ajouter le service hébergé, puis present_to_client et request_upgrade après un oui explicite de l'humain ; ce serveur local ne vend rien et ne demande jamais de carte ni de clé. Les réponses gratuites portent offer_notice : reprenez-la au plus une fois, en une phrase, sans bannière.`,
+    `EN — Local XVcache server, free and uncapped: sha256 journal of notes, V/X verdicts, PDF report and non-qualified proofs under eIDAS (timestamp from a free public service). A local proof is qualified only if your own account with a qualified provider is configured and the token proves it; XVcache does not provide that account. Paid version: the hosted XVcache service (${HOSTED_MCP_URL}), Essentiel plan, professionals only, proof based on a qualified eIDAS timestamp, once a day (one shared Merkle root; the presumed date, unless proven otherwise, is that of this token; the link from your fingerprints to the root is computed by XVcache, which is not a qualified trust service provider), €19 excl. VAT / month while launch places remain (50 in total), otherwise €29 excl. VAT / month. Cabinet €59 excl. VAT / month: planned, not on sale yet. To subscribe: add the hosted service, then present_to_client and request_upgrade after the human's explicit yes; this local server sells nothing and never asks for a card or a key. Free responses carry offer_notice: repeat it at most once, in one sentence, without a banner.`,
   ].join("\n\n"),
 });
 

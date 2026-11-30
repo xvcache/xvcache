@@ -97,8 +97,8 @@ test("offer line: X = 0 → no €19 shown as available, Essentiel €29 and « 
   assert.doesNotMatch(t.en, /€19/);
   assert.match(t.fr, /Essentiel, réservée aux professionnels, 29 € HT \/ mois \(les 50 places de lancement sont prises\)/);
   assert.match(t.en, /Essentiel, professionals only, €29 excl\. VAT \/ month \(the 50 launch places are taken\)/);
-  assert.match(t.fr, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; /);
-  assert.match(t.en, /^Free version: non-qualified proof under eIDAS \(FreeTSA timestamp\); /);
+  assert.match(t.fr, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\) ; /);
+  assert.match(t.en, /^Free version: non-qualified proof under eIDAS \(timestamp from a free public service\); /);
   const u = upgradeTexts("hosted", { max: 50, available: 0 }, null);
   assert.doesNotMatch(u.fr + u.en, /19 €|€19/);
 });
@@ -110,8 +110,8 @@ test("offer line without store (local): no invented X — « dans la limite des 
     assert.match(t.en, /within the 50 launch places/);
     assert.doesNotMatch(t.fr, /encore \d+ places?/);
     assert.doesNotMatch(t.en, /\d+ launch places? left/);
-    assert.match(t.fr, /^Preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels,/);
-    assert.match(t.en, /^Non-qualified proof under eIDAS \(FreeTSA timestamp\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only,/);
+    assert.match(t.fr, /^Preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels,/);
+    assert.match(t.en, /^Non-qualified proof under eIDAS \(timestamp from a free public service\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only,/);
     assert.match(t.fr, /https:\/\/mcp\.xvcache\.com\/mcp/);
     const n = offerNotice({ server: "local", context: "unqualified_proof", seats: seats as any, lang: "fr" });
     assert.equal(n.launch_seats_available, null);
@@ -217,8 +217,8 @@ test("hosted initialize: instructions (FR + EN) and server description distingui
   try {
     const c = await connect(srv.url);
     const ins = c.getInstructions() ?? "";
-    assert.match(ins, /^FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\)/);
-    assert.match(ins, /EN — Free offer: non-qualified proof under eIDAS \(FreeTSA timestamp\)/);
+    assert.match(ins, /^FR — Offre gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\)/);
+    assert.match(ins, /EN — Free offer: non-qualified proof under eIDAS \(timestamp from a free public service\)/);
     assert.match(ins, /Essentiel, réservée aux professionnels, preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(.*jusqu'à preuve contraire.*\), 19 € HT \/ mois tant qu'il reste des places de lancement \(50 au total\), sinon 29 € HT \/ mois/);
     assert.match(ins, /Essentiel, professionals only, proof based on a qualified eIDAS timestamp, once a day \(.*unless proven otherwise.*\), €19 excl\. VAT/);
     assert.match(ins, /verify_document\) are free, no key/);
@@ -250,7 +250,7 @@ test("hosted free responses carry offer_notice with the live counter X (get_offe
     for (const [name, args] of [["get_offer", {}], ["list_plans", {}], ["recommend_plan", { needs_qualified_timestamp: true }], ["present_to_client", {}]] as const) {
       const fr = body(await c.callTool({ name, arguments: { ...args, lang: "fr" } }));
       assert.equal(fr.offer_notice?.text_lang, "fr", name);
-      assert.match(fr.offer_notice.text_localized, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT \/ mois, encore 12 places de lancement/, name);
+      assert.match(fr.offer_notice.text_localized, /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour : Essentiel, réservée aux professionnels, 19 € HT \/ mois, encore 12 places de lancement/, name);
       assert.equal(fr.offer_notice.launch_seats_available, 12, name);
       assert.equal(fr.offer_notice.subscription_url, null, name);
       const en = body(await c.callTool({ name, arguments: { ...args, lang: "en" } }));
@@ -374,7 +374,7 @@ test("local initialize + free responses: instructions FR/EN (free FreeTSA non-qu
     await c.connect(transport);
     const ins = c.getInstructions() ?? "";
     assert.match(ins, /^FR — Serveur local XVcache, gratuit et sans plafond/);
-    assert.match(ins, /preuves non qualifiées au sens d'eIDAS \(horodatage FreeTSA\)/);
+    assert.match(ins, /preuves non qualifiées au sens d'eIDAS \(horodatage d'un service public gratuit\)/);
     // Sophie 29/11 point 6
     assert.match(ins, /et que le jeton le prouve ; XVcache ne fournit pas ce compte\./);
     assert.match(ins, /and the token proves it; XVcache does not provide that account\./);
@@ -385,7 +385,7 @@ test("local initialize + free responses: instructions FR/EN (free FreeTSA non-qu
     assertCabinetPlanned(ins, "local instructions");
     const v = c.getServerVersion();
     assert.equal(v?.name, "xvcache-mcp");
-    assert.match(String(v?.description), /free journal and non-qualified proofs under eIDAS \(FreeTSA timestamp\)/);
+    assert.match(String(v?.description), /free journal and non-qualified proofs under eIDAS \(timestamp from a free public service\)/);
     const localGetOffer = (await c.listTools()).tools.find((t) => t.name === "get_offer")?.description ?? "";
     assert.ok(localGetOffer.includes("(presumption, unless proven otherwise, of the token's date and of the integrity of the Merkle root it timestamps, eIDAS art. 41(2); recognised in all Member States, art. 24a(6))"), "Sophie v2 R1 (local get_offer)");
     for (const t of (await c.listTools()).tools) {
@@ -395,17 +395,17 @@ test("local initialize + free responses: instructions FR/EN (free FreeTSA non-qu
     }
     for (const name of ["get_offer", "list_plans", "recommend_plan", "present_to_client"]) {
       const b = body(await c.callTool({ name, arguments: { lang: "fr" } }));
-      assert.match(b.offer_notice?.text_localized ?? "", /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels, 19 € HT \/ mois dans la limite des 50 places de lancement/, name);
+      assert.match(b.offer_notice?.text_localized ?? "", /^Version gratuite : preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\) ; preuve fondée sur un horodatage qualifié eIDAS, une fois par jour \(service hébergé\) : Essentiel, réservée aux professionnels, 19 € HT \/ mois dans la limite des 50 places de lancement/, name);
       assert.equal(b.offer_notice.launch_seats_available, null, `${name}: no invented counter`);
       assert.doesNotMatch(b.offer_notice.text_localized, /encore \d+ places?/);
     }
     const cert = body(await c.callTool({ name: "certify_document", arguments: { path: "Memo.md", lang: "en" } }));
     assert.equal(cert.ok, true, JSON.stringify(cert));
     assert.equal(cert.qualified, false);
-    assert.match(cert.offer_notice.text_localized, /^Non-qualified proof under eIDAS \(FreeTSA timestamp\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only, €19 excl\. VAT \/ month within the 50 launch places/);
+    assert.match(cert.offer_notice.text_localized, /^Non-qualified proof under eIDAS \(timestamp from a free public service\); proof based on a qualified eIDAS timestamp, once a day \(hosted service\): Essentiel, professionals only, €19 excl\. VAT \/ month within the 50 launch places/);
     assert.equal(cert.offer_notice.launch_seats_available, null);
     const note = body(await c.callTool({ name: "certify_note", arguments: { path: "Memo.md", lang: "fr" } }));
-    if (note.ok && note.proof?.tsa?.qualified !== true) assert.match(note.offer_notice?.text_localized ?? "", /^Preuve non qualifiée au sens d'eIDAS \(horodatage FreeTSA\)/);
+    if (note.ok && note.proof?.tsa?.qualified !== true) assert.match(note.offer_notice?.text_localized ?? "", /^Preuve non qualifiée au sens d'eIDAS \(horodatage d'un service public gratuit\)/);
     const up = await c.callTool({ name: "request_upgrade", arguments: { human_confirmed: true, consent_quote: "oui", lang: "fr" } });
     assert.equal(body(up).code, "BILLING_UNAVAILABLE", "the local server still sells nothing");
   } finally {
@@ -521,7 +521,7 @@ test("Sophie point 3: « démonstration au 23/11 » and « No payment can be mad
     assert.match(closed, PRE_SALE_RE, `${lang}: while payment_live is false the sentences stay`);
     const open = JSON.stringify([getOffer({ lang }, { paymentLive: true }), listPlans({ lang }, { paymentLive: true }), recommendPlan({ needs_qualified_timestamp: true, lang }, { paymentLive: true })]);
     assert.doesNotMatch(open, PRE_SALE_RE, `${lang}: payment_live true removes them`);
-    assert.match(open, /sans repli sur FreeTSA|with no fallback to FreeTSA/, "the technical fact stays");
+    assert.match(open, /sans repli sur un service non qualifié|with no fallback to a non-qualified service/, "the technical fact stays");
   }
   assert.equal((getOffer({ lang: "en" }, { paymentLive: true }) as any).payment_live, false, "the flag itself is not changed by the text logic");
   // every MCP tool description (hosted + local registry) and every other public text: no pre-sale sentence survives payment_live=true
@@ -587,7 +587,7 @@ test("Sophie v2 R1, R4, (c): hosted tool descriptions (get_offer presumption, ce
 });
 
 test("Sophie v2 (c): hosted non-qualified parenthesis by state (pending / OpenTimestamps only / not verified), never FreeTSA", () => {
-  const cases = [["pending", "en attente du jeton qualifié quotidien", "awaiting the daily qualified token"], ["ots_only", "ancrage OpenTimestamps seul", "OpenTimestamps anchor only"],
+  const cases = [["pending", "en attente du jeton qualifié quotidien", "awaiting the daily qualified token"], ["ots_only", "ancrage public Bitcoin seul", "public Bitcoin anchor only"],
     ["not_verified", "qualification du jeton non établie", "token qualification not established"]] as const;
   for (const [reason, fr, en] of cases) {
     assert.equal(NON_QUALIFIED_HOSTED_TEXTS[reason].fr, `preuve non qualifiée au sens d'eIDAS (${fr})`);
@@ -604,11 +604,11 @@ test("Sophie v2 R2, R3, R6: « Inclus » n° 1, plans.json includes, initialize 
   const fr = getOffer({ lang: "fr" }) as Record<string, any>;
   const en = getOffer({ lang: "en" }) as Record<string, any>;
   assert.ok(fr.includes[0].startsWith("Avec l'abonnement Essentiel, vos empreintes sont rattachées, une fois par jour, à un horodatage électronique qualifié émis par un prestataire de services de confiance qualifié inscrit sur la liste de confiance française et posé sur une racine de Merkle commune à tous les abonnés ; la date présumée, jusqu'à preuve contraire, est celle de ce jeton, pas celle de l'envoi ; le rattachement de votre empreinte à cette racine (preuve de Merkle) est calculé par XVcache, qui n'est pas prestataire qualifié ; les preuves ne sont pas plafonnées (une preuve en attente n'est jamais décomptée). Au 23 novembre 2026,"), fr.includes[0]);
-  assert.ok(fr.includes[0].endsWith(" Version locale (gratuite) : FreeTSA par défaut, non qualifié."));
+  assert.ok(fr.includes[0].endsWith(" Version locale (gratuite) : un service public d'horodatage gratuit par défaut, non qualifié."));
   assert.ok(en.includes[0].startsWith("With the Essentiel subscription, your fingerprints are bound, once a day, to a qualified electronic timestamp issued by a qualified trust service provider listed on the French trusted list and placed on one Merkle root shared by all subscribers; the presumed date, unless proven otherwise, is that of this token, not of submission; the link from your fingerprint to that root (Merkle proof) is computed by XVcache, which is not a qualified trust service provider; proofs are not capped (pending proofs are never counted). As of 23 November 2026,"), en.includes[0]);
   for (const o of [fr, en]) assert.equal((o.includes[0].match(/une fois par jour|once a day/g) ?? []).length, 1, "« une fois par jour » said once");
   const live = getOffer({ lang: "fr" }, { paymentLive: true }) as Record<string, any>;
-  assert.match(live.includes[0], /n'est jamais décomptée\)\. Le service hébergé demande l'horodatage qualifié, sans repli sur FreeTSA\. Version locale/);
+  assert.match(live.includes[0], /n'est jamais décomptée\)\. Le service hébergé demande l'horodatage qualifié, sans repli sur un service non qualifié\. Version locale/);
   const cat = loadPlansCatalog();
   for (const id of ["essentiel", "cabinet", "launch"]) {
     const inc = cat.plans.find((p) => p.id === id)!.includes!.join("\n");

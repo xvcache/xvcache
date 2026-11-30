@@ -138,7 +138,7 @@ function statusNextAction(r: { status: string; pdf_access_until?: string; launch
       + ". To subscribe again, call present_to_client.";
   }
   if (r.status === "past_due") {
-    return "The last payment failed: the human must update their payment method from the Stripe email / customer portal. Until the payment goes through, do not certify new documents; PDF reports of existing proofs remain available with get_report_pdf"
+    return "The last payment failed: the human must update their payment method from the payment provider's email / customer portal. Until the payment goes through, do not certify new documents; PDF reports of existing proofs remain available with get_report_pdf"
       + (r.pdf_access_until ? ` until ${r.pdf_access_until.slice(0, 10)}` : "") + ".";
   }
   let next = "Call certify_document with the SHA-256 of the file.";
@@ -452,7 +452,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
           return "pairing_code" in made ? made.pairing_code : made;
         },
       });
-      return r.ok === false ? err(r as unknown as ToolError, input.lang) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Stripe TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
+      return r.ok === false ? err(r as unknown as ToolError, input.lang) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Payment TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
     });
 
     s.registerTool("get_subscription", {
@@ -483,7 +483,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     });
 
     s.registerTool("request_trial_conversion", {
-      description: "Only when the human, during a trial, wants to subscribe now. Subscribing now ENDS the trial and billing starts immediately (the remaining trial days are lost); the human may also wait for the end of the 14 days (then nothing is charged). First call without subscribe_now_confirmed: you get the notice to show WORD FOR WORD (conversion_notice_localized) and the price (price_text_localized: €19 excl. VAT / month if a launch seat is free now, else €29); only if the human then answers « M’abonner maintenant » / \"Subscribe now\" call again with subscribe_now_confirmed=true and price_shown_eur_excl_vat. Without that confirmation no payment page is created. Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month only with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote). The payment page (about 30 minutes, card only, entered on Stripe, never in the conversation) creates a NEW paid subscription; the launch seat is taken at the first successful payment. Never charges by itself. Needs the API key.",
+      description: "Only when the human, during a trial, wants to subscribe now. Subscribing now ENDS the trial and billing starts immediately (the remaining trial days are lost); the human may also wait for the end of the 14 days (then nothing is charged). First call without subscribe_now_confirmed: you get the notice to show WORD FOR WORD (conversion_notice_localized) and the price (price_text_localized: €19 excl. VAT / month if a launch seat is free now, else €29); only if the human then answers « M’abonner maintenant » / \"Subscribe now\" call again with subscribe_now_confirmed=true and price_shown_eur_excl_vat. Without that confirmation no payment page is created. Seats full: the launch price cannot continue; Essentiel at €29 excl. VAT / month only with their explicit consent (choice=\"essentiel\", human_confirmed=true, consent_quote). The payment page (about 30 minutes, card only, entered on the payment provider's page, never in the conversation) creates a NEW paid subscription; the launch seat is taken at the first successful payment. Never charges by itself. Needs the API key.",
       inputSchema: { choice: z.enum(["launch", "essentiel"]).optional(), human_confirmed: z.boolean().optional(), consent_quote: z.string().optional(),
         subscribe_now_confirmed: z.boolean().optional(), price_shown_eur_excl_vat: z.number().optional() },
     }, async ({ choice, human_confirmed, consent_quote, subscribe_now_confirmed, price_shown_eur_excl_vat }) => {
@@ -507,7 +507,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         const s2 = await opts.billing.createConversionCheckout({ key_hash: a.key_hash, plan_id: r.plan_id, trial_subscription: r.trial_subscription, lang: r.lang,
           ...(r.reservation_id ? { reservation_id: r.reservation_id } : {}), ...(r.customer ? { customer: r.customer } : {}), ...(r.consent_essentiel ? { consent_essentiel: true } : {}) });
         return json({ ok: true, plan_id: r.plan_id, checkout_url: s2.checkout_url, expires_at: s2.expires_at, ...(r.reservation_id ? { launch_seat: "reserved_until_payment_page_ends" } : {}),
-          next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on Stripe, never in the conversation. The trial ends and billing starts at payment (a new paid subscription). Without payment the trial ends at the end of the 14 days with no charge.` });
+          next_action: `Give checkout_url to the human: payment page valid until ${s2.expires_at.slice(0, 16).replace("T", " ")} UTC, card only, details entered on the payment provider's page, never in the conversation. The trial ends and billing starts at payment (a new paid subscription). Without payment the trial ends at the end of the 14 days with no charge.` });
       } catch (e) {
         // Julien 17h27: a missing permission of the restricted key is not retried (the action is already queued for a human).
         if (e instanceof StripePermissionError) return err({ ...unavailable(), retryable: false, stripe_error: "STRIPE_PERMISSION_DENIED" });

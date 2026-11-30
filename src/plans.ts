@@ -406,7 +406,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
       const kept = "customer_kept" in out && out.customer_kept === true;
       const texts = kept ? TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS : TRIAL_NOT_CREATED_TEXTS;
       return toolError("BILLING_UNAVAILABLE", texts.en, false,
-        kept ? "Tell the human in one sentence that the trial cannot start right now: no subscription and no key were created and nothing was charged; only a customer record without any payment method exists at Stripe and it will be reused if they try again later."
+        kept ? "Tell the human in one sentence that the trial cannot start right now: no subscription and no key were created and nothing was charged; only a customer record without any payment method exists with the payment provider and it will be reused if they try again later."
           : "Tell the human in one sentence that the trial cannot start right now; nothing was created and nothing was charged.", { checkout_url: null, consent, ...localizedMessage(texts, pres.lang),
           ...("permission_denied" in out && out.permission_denied ? { stripe_error: "STRIPE_PERMISSION_DENIED" } : {}) });
     }
@@ -594,7 +594,7 @@ export function requestUpgrade(planId: string): Record<string, unknown> {
       method_later: "x402",
       x402_status: "à venir",
       instructions:
-        "Do not pay or charge anyone. Show this plan to your human and ask for explicit approval. When billing is enabled, a Stripe checkout URL will be returned here. Agent-to-agent payment via x402 is planned later and is not available today.",
+        "Do not pay or charge anyone. Show this plan to your human and ask for explicit approval. When billing is enabled, a secure checkout URL will be returned here. Agent-to-agent payment via x402 is planned later and is not available today.",
     },
     next_step_for_agent:
       "Deprecated stub kept for backward compatibility: use requestUpgradeFlow (request_upgrade tool). Do not invent a price or a payment link.",

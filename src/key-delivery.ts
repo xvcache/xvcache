@@ -115,7 +115,7 @@ export function keyLinkEmail(o: { link: string; expires_at: string; lang: string
           `Le lien fonctionne une seule fois et expire le ${until}. Ne le transférez pas. Pour votre sécurité, la clé n'est jamais envoyée par email.`,
           "Si vous n'êtes pas à l'origine de cet abonnement, ignorez ce message et répondez-nous.",
           "",
-          "Vos factures, votre moyen de paiement et la résiliation se gèrent depuis l'espace client Stripe indiqué dans vos emails de facturation.",
+          "Vos factures, votre moyen de paiement et la résiliation se gèrent depuis l'espace client du prestataire de paiement indiqué dans vos emails de facturation.",
           "",
           PUBLISHER_LINE,
         ]
@@ -130,7 +130,7 @@ export function keyLinkEmail(o: { link: string; expires_at: string; lang: string
           `The link works once and expires on ${until}. Do not forward it. For your security, the key is never sent by email.`,
           "If you did not subscribe, ignore this message and reply to let us know.",
           "",
-          "Invoices, payment method and cancellation are managed in the Stripe customer portal linked in your billing emails.",
+          "Invoices, payment method and cancellation are managed in the payment provider's customer portal linked in your billing emails.",
           "",
           PUBLISHER_LINE_EN,
         ];
