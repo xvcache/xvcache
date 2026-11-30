@@ -21,6 +21,8 @@ export type ServerCheckoutParams = {
   /** Existing Stripe customer (trial conversion): the session is tied to that customer. */
   customer?: string;
   locale?: "fr" | "en" | "auto";
+  /** Test A6 only (operator command): the payer email is prefilled and locked on the Stripe page. */
+  customer_email?: string;
   /** Self-service trial: 14 days, no card, cancelled at the end without a payment method. */
   trial?: boolean;
   metadata: Record<string, string>;
@@ -169,6 +171,7 @@ export function checkoutSessionRequest(p: ServerCheckoutParams): StripeRequest {
   // Recette 29/11/2026 (D1): Stripe rejects payment_method_types on Checkout Sessions; use allowed_payment_method_types.
   LAUNCH_CHECKOUT.paymentMethodTypes.forEach((t, i) => { f[`allowed_payment_method_types[${i}]`] = t; });
   if (p.customer) f.customer = p.customer;
+  else if (p.customer_email) f.customer_email = p.customer_email;
   if (p.locale) f.locale = p.locale;
   // Julien 29/11 17h40: mandatory Terms checkbox + business VAT number on every server session (trial checkouts too).
   // Sophie C3 (relecture lot CGV c41de37): professional declaration + Terms acceptance, FR if locale is "fr", otherwise EN.

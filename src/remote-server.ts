@@ -7,13 +7,14 @@ import { DEFAULT_CALENDARS } from "./ots.js";
 import { SubscriptionStore, KEY_DELIVERY_TTL_MS } from "./subscriptions.js";
 import { HostedWitness, DEFAULT_DAILY_ANCHOR_UTC, type AnchorMode } from "./witness.js";
 import { TsaTokenLedger, DEFAULT_TOKEN_ALERT_BELOW } from "./tsa-tokens.js";
-import { KeyDeliveryService, cloudflareMailer, keyEmailStartupDiagnostic } from "./key-delivery.js";
+import { KeyDeliveryService, cloudflareMailer, outboxMailer, keyEmailStartupDiagnostic } from "./key-delivery.js";
 import { startRemoteServer } from "./remote.js";
 import { isTestPaymentLink } from "./stripe-webhook.js";
 import type { Billing } from "./plans.js";
 import { loadStripePriceTableFromEnv, priceTableStartupMessage } from "./stripe-price-table.js";
 import { runOperatorCommand } from "./operator-keys.js";
-import { stripeKeyStartupCheck } from "./stripe-key-config.js";
+import { stripeKeyStartupCheck, resolveStripeKey, stripeHttpServerApi } from "./stripe-key-config.js";
+import { parseA6Args, createA6TestCheckout } from "./a6-test-checkout.js";
 
 /**
  * Hosted XVcache MCP server (Streamable HTTP, hash-only). Local use only for now (L3):
@@ -34,6 +35,9 @@ import { stripeKeyStartupCheck } from "./stripe-key-config.js";
  * 0.3.0 key email (OFF by default): XVCACHE_KEY_EMAIL=on, XVCACHE_PUBLIC_URL (https), XVCACHE_EMAIL_FROM (address on a
  *   domain onboarded to Cloudflare Email Sending), XVCACHE_EMAIL_FROM_NAME, XVCACHE_EMAIL_REPLY_TO, CLOUDFLARE_ACCOUNT_ID,
  *   CLOUDFLARE_EMAIL_API_TOKEN ("Email Sending: Edit"), XVCACHE_KEY_LINK_TTL_HOURS (default 24).
+ *   Plan B without mail DNS: XVCACHE_KEY_EMAIL=outbox writes each key-link email (never the key) to <data>/outbox/ (0600).
+ * Test A6 (Julien 30/11 16h36): `xvcache-remote --a6-checkout --email <XVCACHE_A6_TEST_EMAIL> [--plan launch]` (see a6-test-checkout.ts);
+ *   a live restricted key needs XVCACHE_STRIPE_ALLOW_LIVE_KEY=1. The public sale stays closed (no billing wired, payment_live=false).
  * Operator: `xvcache-remote --create-key [quota]` prints a test API key once.
  * Trial keys (see operator-keys.ts): `--create-trial-key [--days 14] [--quota 30] [--note text]`, `--revoke-key <id>`, `--list-keys`; billing actions (recette fixes 2–4): `--billing-actions`, `--mark-billing-action <act_…> [--failed text]`.
  */
@@ -48,10 +52,11 @@ const env = process.env;
 const dataDir = path.resolve(env.XVCACHE_REMOTE_DATA || path.join(os.homedir(), ".xvcache-remote"));
 const operatorAlert = (m: string) => process.stderr.write(`[xvcache][operator-alert] ${new Date().toISOString()} ${m}\n`);
 
-const emailOn = /^(on|1|true|yes)$/i.test(env.XVCACHE_KEY_EMAIL || "");
+const emailOutbox = (env.XVCACHE_KEY_EMAIL || "").trim().toLowerCase() === "outbox";
+const emailOn = emailOutbox || /^(on|1|true|yes)$/i.test(env.XVCACHE_KEY_EMAIL || "");
 const ttlHours = Number(env.XVCACHE_KEY_LINK_TTL_HOURS || 24);
 const linkTtlMs = Number.isFinite(ttlHours) && ttlHours > 0 && ttlHours <= 72 ? ttlHours * 3600e3 : KEY_DELIVERY_TTL_MS;
-const emailMissing = emailOn ? (["XVCACHE_PUBLIC_URL", "XVCACHE_EMAIL_FROM", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_EMAIL_API_TOKEN"] as const).filter((k) => !env[k]?.trim()) : [];
+const emailMissing = emailOn ? (emailOutbox ? (["XVCACHE_PUBLIC_URL"] as const) : (["XVCACHE_PUBLIC_URL", "XVCACHE_EMAIL_FROM", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_EMAIL_API_TOKEN"] as const)).filter((k) => !env[k]?.trim()) : [];
 if (emailOn && env.XVCACHE_PUBLIC_URL && !/^https:\/\//.test(env.XVCACHE_PUBLIC_URL)) emailMissing.push("XVCACHE_PUBLIC_URL" as never);
 const keyEmail = emailOn && !emailMissing.length;
 if (emailOn && !keyEmail) operatorAlert(`key email requested but disabled: missing or invalid ${emailMissing.join(", ")}`);
@@ -66,6 +71,22 @@ if (process.argv[2] === "--create-key") {
   const { api_key } = await store.createApiKey({ plan_id: "coffre-horodate", quota: Number.isFinite(quota) ? quota : null, status: "active" });
   process.stdout.write(api_key + "\n");
   process.exit(0);
+}
+
+{
+  const a6 = parseA6Args(process.argv.slice(2));
+  if (a6) {
+    const k = resolveStripeKey(env);
+    const pt = loadStripePriceTableFromEnv();
+    const r = await createA6TestCheckout({
+      args: a6, env, store, priceTable: pt.ok ? pt.table : undefined, publicBaseUrl: env.XVCACHE_PUBLIC_URL || "",
+      api: k.ok && k.mode === "restricted" ? stripeHttpServerApi({ key: k.key, live: k.livemode }) : undefined,
+      keyLivemode: k.ok && k.mode === "restricted" ? k.livemode : undefined,
+    });
+    if (!r.ok) { process.stderr.write(`xvcache-remote --a6-checkout: ${r.error}\n`); process.exit(1); }
+    process.stdout.write(JSON.stringify({ checkout_url: r.checkout_url, expires_at: r.expires_at, pairing_code: r.pairing_code, plan_id: r.plan_id, livemode: r.livemode }, null, 2) + "\n");
+    process.exit(0);
+  }
 }
 
 {
@@ -105,7 +126,7 @@ const witness = new HostedWitness({
 let publicBase = env.XVCACHE_PUBLIC_URL || "";
 const keyDelivery = keyEmail ? new KeyDeliveryService({
   store,
-  mailer: cloudflareMailer({
+  mailer: emailOutbox ? outboxMailer(path.join(dataDir, "outbox")) : cloudflareMailer({
     accountId: env.CLOUDFLARE_ACCOUNT_ID!.trim(),
     apiToken: env.CLOUDFLARE_EMAIL_API_TOKEN!.trim(),
     from: env.XVCACHE_EMAIL_FROM!.trim(),
@@ -155,7 +176,7 @@ const srv = await startRemoteServer({
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 void store.purgeExpiredPersonalData().catch((e) => process.stderr.write(`xvcache-remote: personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));
-process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? "on" : "off"})\n`);
+process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? (emailOutbox ? "outbox" : "on") : "off"})\n`);
 if (ledger) void ledger.status().then((v) => process.stderr.write(`xvcache-remote: TSA tokens consumed ${v.consumed_total}; remaining ${v.remaining ?? "unknown (set XVCACHE_TSA_TOKEN_STOCK)"}; alert below ${v.alert_below}\n`));
 const stop = () => { void srv.close().then(() => process.exit(0)); };
 process.on("SIGINT", stop);

@@ -46,6 +46,26 @@ export function cloudflareMailer(o: { accountId: string; apiToken: string; from:
   };
 }
 
+/**
+ * Plan B sans DNS mail (30/11/2026) : XVCACHE_KEY_EMAIL=outbox écrit chaque e-mail (lien à usage unique, jamais la clé) dans
+ * un fichier JSON 0600 de <data>/outbox/ au lieu de l'envoyer. Un humain le transmet ensuite au destinataire. Aucun envoi réel.
+ */
+export function outboxMailer(dir: string, o: { now?: () => Date } = {}): Mailer {
+  return {
+    async send(m) {
+      const { promises: fsp } = await import("node:fs");
+      const pathMod = await import("node:path");
+      const { randomBytes } = await import("node:crypto");
+      await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+      const at = (o.now ?? (() => new Date()))().toISOString();
+      const name = `${at.replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`;
+      const fh = await fsp.open(pathMod.join(dir, name), "wx", 0o600);
+      try { await fh.writeFile(JSON.stringify({ at, to: m.to, subject: m.subject, text: m.text, html: m.html }, null, 2), "utf8"); await fh.sync(); } finally { await fh.close(); }
+      return { message_id: `outbox:${name}` };
+    },
+  };
+}
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 function parisTime(iso: string, lang: string): string {
