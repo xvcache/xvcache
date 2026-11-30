@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.3.2 (not published)
+## 0.3.2 — 2026-11-30
 
 ### Public texts
 - `llms.txt`, `docs/TOOLS.md`, `llms-full.txt`, `locales/en.json` and `locales/fr.json`: the PDF report languages are given as French and English / en français et en anglais.
 - README, `llms.txt` and `llms-full.txt`: the hosted XVcache MCP server is described as planned ("will timestamp"); the hosted subscription is not open yet.
-- The Status line (README, `llms-full.txt`) and the `llms-full.txt` generated-from header use the `PUBLICATION_DATE` marker until publication; they do not present 0.3.2 as already published.
+- The Status line (README, `llms-full.txt`) and the `llms-full.txt` generated-from header are dated 30 November 2026, the publication date of 0.3.2.
 - AGENTS.md and `llms-full.txt`: "FreeTSA certificates are not qualified" becomes "FreeTSA timestamp tokens are not qualified".
 - `llms-full.txt`: planned qualified timestamps are described as issued by a qualified trust service provider listed on the French trusted list, not by XVcache.
 - `llms.txt`: the legal-basis sentence now reads "A qualified electronic timestamp benefits from" the eIDAS presumption.

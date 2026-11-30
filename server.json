@@ -41,7 +41,7 @@
         },
         {
           "name": "XVCACHE_TSA_PROVIDER",
-          "description": "freetsa (default, not qualified), qualified (qualified eIDAS), custom, or off",
+          "description": "freetsa (default: free public timestamping service, not qualified), qualified (qualified eIDAS), custom, or off",
           "isRequired": false,
           "isSecret": false,
           "format": "string"
@@ -76,7 +76,7 @@
         },
         {
           "name": "XVCACHE_OTS",
-          "description": "on (default) or off: OpenTimestamps anchoring of each batch root",
+          "description": "on (default) or off: public Bitcoin anchoring of each batch root",
           "isRequired": false,
           "isSecret": false,
           "format": "string"
