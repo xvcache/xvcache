@@ -33,7 +33,7 @@ function model(lang: string, over: Partial<CertificateModel> = {}): CertificateM
   };
 }
 
-test("i18n: 24 EU languages, every locale has every English key, unknown → en", () => {
+test("i18n: FR/EN, every locale has every English key, unknown → en", () => {
   assert.equal(EU_LANGS.length, 24);
   const en = loadLocale("en");
   for (const code of EU_LANGS) {

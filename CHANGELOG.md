@@ -13,6 +13,18 @@
 - **Trial keys that stop by themselves (server side)**: `SubscriptionRecord.expires_at` (optional; absent = no expiry, existing keys unchanged). A `trialing` key past `expires_at` gets `TRIAL_EXPIRED` on `certify_document` / `certify_hash` (FR/EN text, draft to be validated). No automatic switch to a paid plan. `verify_document` / `verify_proof` still need no key. `get_report_pdf` / `get_usage` stay available for 90 days after the end of a trial key (expiry or revocation); paid keys unchanged.
 - **Operator commands** (on the server, not over HTTP): `xvcache-remote --create-trial-key [--days 14] [--quota 30] [--note text]` (key printed once on stdout, end date on stderr), `--revoke-key <k_id | hash prefix | key> [--reason text]` (status canceled, timestamped `operator_log`), `--list-keys` (id, status, plan, expires_at, quota; no key, no full hash, no email). The trial quota is stored but, like every quota since 23/11/2026, not enforced.
 
+## 0.3.2 — 2026-11-30
+
+### Public texts
+- `llms.txt`, `docs/TOOLS.md`, `llms-full.txt`, `locales/en.json` and `locales/fr.json`: the PDF report languages are given as French and English / en français et en anglais.
+- README, `llms.txt` and `llms-full.txt`: the hosted XVcache MCP server is described as planned ("will timestamp"); the hosted subscription is not open yet.
+- The Status line (README, `llms-full.txt`) and the `llms-full.txt` generated-from header are dated 30 November 2026, the publication date of 0.3.2.
+- AGENTS.md and `llms-full.txt`: "FreeTSA certificates are not qualified" becomes "FreeTSA timestamp tokens are not qualified".
+- `llms-full.txt`: planned qualified timestamps are described as issued by a qualified trust service provider listed on the French trusted list, not by XVcache.
+- `llms.txt`: the legal-basis sentence now reads "A qualified electronic timestamp benefits from" the eIDAS presumption.
+- `plans.json`: the paid-plan include line says "qualified eIDAS timestamp in the planned subscription".
+- CHANGELOG: the 0.3.0 open point on the PDF filename and its pointer to an internal note are removed.
+
 ## 0.3.1 — 2026-11-23
 
 ### Fixes
@@ -41,7 +53,6 @@
 - Product name **XVcache Coffre horodaté**; reserved for professionals; **published by RENO'LINE SARL, not on sale yet**. Planned pricing, not on sale yet: Essentiel €29 excl. VAT / month · Cabinet €59 excl. VAT / month · launch price €19 excl. VAT / month for Essentiel, for the first 50 organisations, while the subscription stays active · professionals only · demos by application. No payment can be made at this stage. No trial; cancellation (once sales open) effective at the end of the paid month.
 - Tool descriptions aligned on the legal review (E01–E16): `get_usage` is an informational counter; `get_offer` no longer says « sold »; inherited `reseller` / `needs_certified_witness` / `certifications_per_month` fields removed from the public schema; `request_upgrade` returns `BILLING_UNAVAILABLE` with no payment link until sales open (Stripe TEST links are not served in production); `certify_note` / `certify_batch` are free (FreeTSA by default, not qualified); `NOTICE` uses Sophie’s wording; site FAQ distinguishes local Markdown from hosted any-file fingerprints.
 - `get_report_pdf` is the preferred tool to re-issue the PDF report (not a certificate). `get_certificate_pdf` is kept as a deprecated alias for compatibility.
-- **Open point:** the on-disk / URL filename remains `certificat.pdf` (API names unchanged). A non-destructive proposal to also write `rapport.pdf` while still accepting `certificat.pdf` is in `PROPOSITION-NOM-RAPPORT.md`; it is not implemented in this release.
 - "prove/proof" claims replaced by "dated evidence"; "PDF certificate" becomes "PDF report"; no "soon"/"bientôt".
 - eIDAS cross-border recognition cited as art. 24a(6) (former art. 41(3) was deleted by Regulation (EU) 2024/1183); consolidated EUR-Lex link.
 - Data disclosure: the hosted server receives the fingerprint, an optional label and the IP address; never "only the hash".

@@ -371,7 +371,7 @@ export async function handleDocument(
     filename?: string;
     stamp?: boolean;
     online?: boolean;
-    /** PDF and verdict language (24 EU codes). Default "fr" for backward compatibility; unknown → "en". */
+    /** PDF and verdict language (FR/EN). Default "fr" for backward compatibility; unknown → "en". */
     lang?: string;
     tz?: string;
   },
@@ -472,7 +472,7 @@ export async function reissueCertificate(
 }
 
 /* -------------------------------------------------------------------------- */
-/* PDF (one page, 24 EU languages, embedded DejaVu fonts)                      */
+/* PDF (one page, FR/EN, embedded DejaVu fonts)                                 */
 /* -------------------------------------------------------------------------- */
 
 const PAGE_W = 595.28;
