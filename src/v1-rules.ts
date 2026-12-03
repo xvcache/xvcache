@@ -2,6 +2,7 @@
  * V1 business rules decided by Julien on 24/11/2026 (relayed by Mochi). Local branch feat/v1-places-essai:
  * not published, not deployed, no Stripe call. Every value that may still change is a single named constant here.
  */
+import { trialLiveOverrideOn } from "./sales-flags.js";
 
 /** Plan ids of the public catalogue (plans.json). */
 export const LAUNCH_PLAN_ID = "launch";
@@ -52,6 +53,10 @@ export const TRIAL_PDF_ACCESS_DAYS = 90;
  * (sales are not open; the public texts still say "not on sale yet").
  */
 export const TRIAL_LIVE = false;
+/** 0.5.0: constante du code OU XVCACHE_TRIAL_LIVE=true (déploiement). */
+export function effectiveTrialLive(): boolean {
+  return TRIAL_LIVE || trialLiveOverrideOn();
+}
 
 /**
  * Trial wording validated by Sophie for the frozen branch feat/ouverture-vente (reserve/trial-strings.json).

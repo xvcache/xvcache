@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — not published yet (prepared 2026-12-03, local branch prep/v1-deploy)
+
+Opening of sales decided at deployment (Julien 03/12/2026 22h08). Defaults stay closed.
+
+- **Server Checkout billing wired** (`src/sales-wiring.ts`): `serverCheckoutBilling` (server-created Checkout Sessions, trial created by the API) is used only when ALL hold: `XVCACHE_PAYMENT_LIVE=true`, a restricted Stripe key configured and accepted (a `rk_live_` key needs `XVCACHE_STRIPE_ALLOW_LIVE_KEY=1`), a valid price table with the same livemode as the key, `STRIPE_WEBHOOK_SECRET`, real key email (`XVCACHE_KEY_EMAIL=on`, not `outbox`), `XVCACHE_PUBLIC_URL` in https. Otherwise billing stays off and the service starts as before. The same executor serves the webhook's preventive actions.
+- **`XVCACHE_TRIAL_LIVE=true`**: opens the 14-day trial (announced by `get_offer` / `present_to_client`, `request_upgrade(trial=true)`), only if billing is wired and the Terms prerequisites are met. The code constant `TRIAL_LIVE` stays false.
+- **`payment_live` reported by the hosted tools** follows the effective state (plans.json or `XVCACHE_PAYMENT_LIVE=true` with billing wired).
+- Startup log: `sales: billing off — <reason>` or `sales: billing ON …`, and `sales: open|closed; trial: open|closed` on the listening line. Never a key.
+
 ## 0.4.1 — not published yet (prepared 2026-12-03, local branch prep/v1-deploy)
 
 Return pages of the payment page and a short message for the AI client; sale still closed (`payment_live` and the trial stay false).

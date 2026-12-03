@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLocale, resolveLang, fill, type Lang } from "./i18n.js";
 import { toolError, type ToolError } from "./errors.js";
-import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, trialConsentPrompt, consentPriceFor, preSaleDeep, priceChangedTexts, PRICE_SHOWN_REQUIRED_TEXTS, type ConsentPrice } from "./v1-rules.js";
+import { paymentLiveOverrideOn, trialLiveOverrideOn } from "./sales-flags.js";
+import { isV1SaleablePlan, trialOffer, TRIAL_LIVE, effectiveTrialLive, LAUNCH_PLAN_ID, V1_SALEABLE_PLAN_IDS, launchAvailabilityText, consentRequiredMessage, CONSENT_REQUIRED_TEXTS, launchTrialNotice, TRIAL_STARTED_TEXTS, EMAIL_REQUIRED_TEXTS, SEATS_FULL_TEXTS, SALES_NOT_OPEN_TEXTS, TRIAL_NOT_CREATED_TEXTS, TRIAL_NOT_CREATED_CUSTOMER_KEPT_TEXTS, TRIAL_PENDING_TEXTS, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizedMessage, consentPrompt, trialConsentPrompt, consentPriceFor, preSaleDeep, priceChangedTexts, PRICE_SHOWN_REQUIRED_TEXTS, type ConsentPrice } from "./v1-rules.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import { redactStripeSecrets } from "./stripe-key-config.js";
 
@@ -154,11 +155,11 @@ function priceBlock(lang: Lang, o: Record<string, string | string[]>): Record<st
  */
 export function getOffer(input: { lang?: string } = {}, flags: { trialLive?: boolean; paymentLive?: boolean } = {}): Record<string, unknown> {
   const catalog = loadPlansCatalog();
-  return preSaleDeep(getOfferRaw(input, flags, catalog), flags.paymentLive ?? catalog.payment_live);
+  return preSaleDeep(getOfferRaw(input, flags, catalog), flags.paymentLive ?? isPaymentLive());
 }
 /** Sophie point 3: true once sales are open (plans.json payment_live); the pre-sale sentences then disappear. */
 export function isPaymentLive(): boolean {
-  return loadPlansCatalog().payment_live === true;
+  return loadPlansCatalog().payment_live === true || paymentLiveOverrideOn();
 }
 function getOfferRaw(input: { lang?: string }, flags: { trialLive?: boolean }, catalog: PlansCatalog): Record<string, unknown> {
   const current = catalog.plans.find((p) => p.id === catalog.current_tier_id) ?? catalog.plans[0];
@@ -174,10 +175,10 @@ function getOfferRaw(input: { lang?: string }, flags: { trialLive?: boolean }, c
     legal_limits: o.legal_limits,
     eidas_basis: { regulation: "Regulation (EU) No 910/2014 (eIDAS)", article: "Art. 41", url: EIDAS_ART41_URL, trusted_list: EU_TRUST_LIST_URL },
     // V1 (24/11/2026): the 14-day trial is defined in v1-rules.ts and announced only once TRIAL_LIVE is on.
-    trial: trialOffer(lang, flags.trialLive ?? TRIAL_LIVE) ?? (p.trial ? { days: p.trial.days, card_required: p.trial.card_required, status: p.trial.status, text: o.trial } : null),
+    trial: trialOffer(lang, flags.trialLive ?? effectiveTrialLive()) ?? (p.trial ? { days: p.trial.days, card_required: p.trial.card_required, status: p.trial.status, text: o.trial } : null),
     next_tool: "present_to_client",
     tool_order: ["get_offer", "present_to_client", "request_upgrade", "get_subscription", "certify_document", "verify_document"],
-    payment_live: catalog.payment_live,
+    payment_live: isPaymentLive(),
     prices_status: catalog.prices_status,
     notice: catalog.notice,
     free_tier: current,
@@ -195,7 +196,9 @@ export function listPlans(input: { lang?: string } = {}, flags: { paymentLive?: 
   const { lang, fallback, o } = offerStrings(input.lang);
   const { reseller: _omitReseller, ...publicCatalog } = catalog;
   const price = priceBlock(lang, o);
-  return preSaleDeep({ ...publicCatalog, lang, lang_fallback: fallback, tax: catalog.tax ?? TAX_NOTE, paid_plan: price, paid_plans: price.plans }, flags.paymentLive ?? catalog.payment_live);
+  const live = flags.paymentLive ?? isPaymentLive();
+  const upgrade = publicCatalog.upgrade && typeof publicCatalog.upgrade === "object" ? { ...publicCatalog.upgrade, payment_live: live } : publicCatalog.upgrade;
+  return preSaleDeep({ ...publicCatalog, payment_live: live, ...(upgrade ? { upgrade } : {}), lang, lang_fallback: fallback, tax: catalog.tax ?? TAX_NOTE, paid_plan: price, paid_plans: price.plans }, live);
 }
 
 export type PresentInput = { lang?: string; country?: string; context?: string };
@@ -249,7 +252,7 @@ export function presentToClient(input: PresentInput = {}, flags: { trialLive?: b
     "",
     fill(String(o.present_price), { price: priceDisplayForMessage(String(o.price_display)), label: String(o.price_label), trial: String(o.trial ?? "") }),
   ];
-  const trial = trialOffer(lang, flags.trialLive ?? TRIAL_LIVE);
+  const trial = trialOffer(lang, flags.trialLive ?? effectiveTrialLive());
   if (trial) lines.push("", String(trial.text));
   // Sophie point 2: one price only; without a seat counter (local) the launch price is never promised.
   const cprice = flags.consentPrice ?? consentPriceFor(flags.seats ?? null);
@@ -318,7 +321,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
   }
   // G-E1 (Sophie, 29/11): request_upgrade(trial=true) is BILLING_UNAVAILABLE while TRIAL_LIVE is false.
   // Tests may pass trialLive: true; the public constant stays false.
-  if (input.trial === true && (deps.trialLive ?? TRIAL_LIVE) !== true) {
+  if (input.trial === true && (deps.trialLive ?? effectiveTrialLive()) !== true) {
     return toolError("BILLING_UNAVAILABLE", SALES_NOT_OPEN_TEXTS.en, false,
       "Tell the human in one sentence that the free trial is not open yet and that nothing was created or charged. Do not ask anything else. Free tools (verify_document, local journal) remain available.",
       { checkout_url: null, payment_live: false, trial_live: false, ...localizedMessage(SALES_NOT_OPEN_TEXTS, pres.lang) });
@@ -335,7 +338,7 @@ export async function requestUpgradeFlow(input: UpgradeInput, deps: {
     : { quote: quote.slice(0, 500), at: new Date().toISOString(), lang: pres.lang, prompt: pres.consent_prompt, price_eur_excl_vat: billed.amount_eur_excl_vat };
   // Sophie 29/11 v2 G1: once sales are open (payment_live=true), a paid subscription needs the price the human accepted;
   // while payment_live=false it stays optional so that current flows do not break.
-  if ((deps.paymentLive ?? catalog.payment_live === true) && input.trial !== true && typeof input.price_shown_eur_excl_vat !== "number") {
+  if ((deps.paymentLive ?? isPaymentLive()) && input.trial !== true && typeof input.price_shown_eur_excl_vat !== "number") {
     const fresh = presentToClient({ lang: input.lang }, { seats: seatsNow });
     return toolError("CONSENT_REQUIRED", PRICE_SHOWN_REQUIRED_TEXTS.en, true,
       `Show consent_prompt to the human once (one price only: ${fresh.consent_price.amount_eur_excl_vat} € excl. VAT / month) and wait for yes / no; if yes, call request_upgrade with plan_id="${fresh.consent_price.plan_id}", price_shown_eur_excl_vat=${fresh.consent_price.amount_eur_excl_vat}, human_confirmed=true and consent_quote. Nothing was charged.`,
@@ -497,7 +500,7 @@ function placeholderLimit(plan: Plan, key: "notes_per_month" | "certifications_p
 }
 
 export function recommendPlan(input: RecommendInput, flags: { paymentLive?: boolean } = {}): Recommendation {
-  return preSaleDeep(recommendPlanRaw(input), flags.paymentLive ?? loadPlansCatalog().payment_live);
+  return preSaleDeep(recommendPlanRaw(input), flags.paymentLive ?? isPaymentLive());
 }
 function recommendPlanRaw(input: RecommendInput): Recommendation {
   const catalog = loadPlansCatalog();
@@ -505,7 +508,7 @@ function recommendPlanRaw(input: RecommendInput): Recommendation {
     const plan = paidPlan(catalog);
     const { o } = offerStrings(input.lang);
     return {
-      payment_live: catalog.payment_live,
+      payment_live: isPaymentLive(),
       prices_status: "TBD",
       notice: catalog.notice,
       recommended_plan_id: plan.id,

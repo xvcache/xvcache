@@ -16,6 +16,7 @@ import { runOperatorCommand } from "./operator-keys.js";
 import { stripeKeyStartupCheck, resolveStripeKey, stripeHttpServerApi } from "./stripe-key-config.js";
 import { parseTrialProofRetention } from "./trial-proof-retention.js";
 import { parseA6Args, createA6TestCheckout } from "./a6-test-checkout.js";
+import { resolveSalesWiring } from "./sales-wiring.js";
 
 /**
  * Hosted XVcache MCP server (Streamable HTTP, hash-only). Local use only for now (L3):
@@ -146,8 +147,15 @@ const testLink = isTestPaymentLink(linkUrl);
 // Julien 24/11: the key is delivered ONLY by the one-time email link → no sale can open without the key email.
 const linkSalesRequested = Boolean(webhookSecret && salesOpen && linkUrl && keyEmail && (!testLink || allowTestCheckout));
 // Arbitrages (a)(b)(d): the store refuses every checkout the server did not create (checkoutOrigin server_session_only), so a
-// Payment Link would only collect money to refund by hand. No StripeServerApi is wired in V1 → billing stays off.
-const billing: Billing | undefined = undefined;
+// Payment Link would only collect money to refund by hand.
+// 0.5.0 (Julien 03/12/2026 22h08): the server Checkout billing (restricted key) is wired ONLY when XVCACHE_PAYMENT_LIVE=true and
+// every condition holds (key, price table, webhook secret, real key email, https public URL); otherwise billing stays off.
+const priceTable = loadStripePriceTableFromEnv();
+const sales = resolveSalesWiring({
+  env, store, priceTable, webhookSecret, keyEmailReal: keyEmail && !emailOutbox, publicBaseUrl: env.XVCACHE_PUBLIC_URL || "", onOperatorAlert: operatorAlert,
+});
+for (const l of sales.lines) process.stderr.write(`xvcache-remote: ${l}\n`);
+const billing: Billing | undefined = sales.billing;
 if (linkSalesRequested) operatorAlert("sales NOT opened: V1 sells only through server Checkout Sessions (restricted key, not wired); the payment link is ignored");
 if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT opened: the API key is only delivered by the one-time email link (XVCACHE_KEY_EMAIL=on and its settings are required)");
 // Oracle phase 3 (point 6): clear start-up diagnostic of the key email, with backlog and recovery procedure.
@@ -156,7 +164,6 @@ if (webhookSecret && salesOpen && linkUrl && !keyEmail) operatorAlert("sales NOT
   for (const l of diag.lines) process.stderr.write(`xvcache-remote: ${l}\n`);
   if (!diag.ok && webhookSecret) operatorAlert(diag.lines[0]);
 }
-const priceTable = loadStripePriceTableFromEnv();
 process.stderr.write(priceTableStartupMessage(priceTable) + "\n");
 if (!priceTable.ok) operatorAlert(priceTableStartupMessage(priceTable));
 const trialProofRetention = parseTrialProofRetention(env);
@@ -176,11 +183,13 @@ const srv = await startRemoteServer({
   stripePriceTable: priceTable,
   // Recette fixes 2–4: money received without key/seat → operator alert + queued action (no Stripe key here: no executor, no line-items fetcher).
   onOperatorAlert: operatorAlert,
-  // Arbitrages (a)-(c), Julien 24/11 14h02: no StripeServerApi is wired in V1 (restricted key = design only, no key created).
+  // 0.5.0: the same restricted-key executor for the webhook's preventive actions, only when sales are wired.
+  ...(sales.stripeServerApi ? { stripeServerApi: sales.stripeServerApi } : {}),
+  trialLive: sales.trialLive,
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 void store.purgeExpiredPersonalData().catch((e) => process.stderr.write(`xvcache-remote: personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));
-process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (isTestPaymentLink(linkUrl) ? "Stripe TEST" : "Stripe LIVE") : "off"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? (emailOutbox ? "outbox" : "on") : "off"})\n`);
+process.stderr.write(`xvcache-remote listening on ${srv.url} (TSA: ${tsa ? `${tsa.id}${tsa.qualified ? ", qualified" : ", NOT qualified"}` : "off"}; billing: ${billing ? (sales.livemode ? "Stripe LIVE (server Checkout)" : "Stripe TEST (server Checkout)") : "off"}; sales: ${sales.paymentLive ? "open" : "closed"}; trial: ${sales.trialLive ? "open" : "closed"}; webhook: ${webhookSecret ? "on" : "off"}; anchor: ${anchorMode === "daily" ? `daily ${env.XVCACHE_DAILY_ANCHOR_UTC || DEFAULT_DAILY_ANCHOR_UTC} UTC` : "window"}; key email: ${keyEmail ? (emailOutbox ? "outbox" : "on") : "off"})\n`);
 if (ledger) void ledger.status().then((v) => process.stderr.write(`xvcache-remote: TSA tokens consumed ${v.consumed_total}; remaining ${v.remaining ?? "unknown (set XVCACHE_TSA_TOKEN_STOCK)"}; alert below ${v.alert_below}\n`));
 const stop = () => { void srv.close().then(() => process.exit(0)); };
 process.on("SIGINT", stop);

@@ -173,8 +173,10 @@ test("A6 de bout en bout (simulé, 22,80 € TTC) : session SANS essai et e-mail
 
 test("point d'entrée de production (xvcache-remote) : aucun billing public branché, même avec une clé restreinte ; vente fermée par défaut", async () => {
   const src = await fs.readFile(path.join(path.dirname(new URL(import.meta.url).pathname), "remote-server.js"), "utf8");
-  assert.match(src, /const billing = undefined;/, "billing public jamais branché en V1");
-  assert.doesNotMatch(src, /serverCheckoutBilling/, "aucune session Checkout publique");
+  // 0.5.0 (Julien 03/12/2026 22h08) : le billing serveur est branché seulement par resolveSalesWiring, fermé par défaut (XVCACHE_PAYMENT_LIVE absent).
+  assert.match(src, /const billing = sales\.billing;/, "billing = résultat du branchement conditionnel");
+  assert.match(src, /resolveSalesWiring\(/, "branchement conditionnel présent");
+  assert.doesNotMatch(src, /serverCheckoutBilling\(/, "pas de branchement direct dans le point d'entrée");
   assert.match(src, /parseA6Args/, "A6 = commande opérateur seulement");
   const pkg = JSON.parse(await fs.readFile(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "package.json"), "utf8"));
   assert.equal(pkg.bin["xvcache-remote"], "dist/remote-server.js");
@@ -207,24 +209,24 @@ test("TVA automatique (Julien 30/11 17h01) : sessions avec automatic_tax + adres
   assert.equal(e.ok, true, "autoliquidation (TVA intracommunautaire) : 19 € sans taxe, accepté");
 });
 
-test("version 0.4.1 partout : package.json, server.json, initialize local, /healthz et initialize hébergés", async () => {
+test("version 0.5.0 partout : package.json, server.json, initialize local, /healthz et initialize hébergés", async () => {
   const root = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
   const pkg = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
   const sj = JSON.parse(await fs.readFile(path.join(root, "server.json"), "utf8"));
-  assert.equal(pkg.version, "0.4.1");
+  assert.equal(pkg.version, "0.5.0");
   assert.equal(sj.version, pkg.version);
   assert.equal(sj.packages[0].version, pkg.version);
-  assert.match(await fs.readFile(path.join(root, "dist", "server.js"), "utf8"), /name: "xvcache-mcp", version: "0\.4\.1"/);
-  assert.match(await fs.readFile(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.4\.1 /m);
+  assert.match(await fs.readFile(path.join(root, "dist", "server.js"), "utf8"), /name: "xvcache-mcp", version: "0\.5\.0"/);
+  assert.match(await fs.readFile(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.5\.0 /m);
   const { dir, store } = await storeAt("version");
   const witness = new HostedWitness({ dataDir: dir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir: dir, port: 0, billing: undefined });
   try {
     const h = await (await fetch(srv.url.replace(/\/mcp$/, "/healthz"))).json() as { name: string; version: string };
-    assert.deepEqual(h, { ok: true, name: "xvcache-remote", version: "0.4.1" });
+    assert.deepEqual(h, { ok: true, name: "xvcache-remote", version: "0.5.0" });
     const res = await fetch(srv.url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } }) });
     const txt = await res.text();
-    assert.match(txt, /"serverInfo":\{[^}]*"name":"xvcache-remote"[^}]*"version":"0\.4\.1"/);
+    assert.match(txt, /"serverInfo":\{[^}]*"name":"xvcache-remote"[^}]*"version":"0\.5\.0"/);
   } finally { await srv.close(); }
 });
