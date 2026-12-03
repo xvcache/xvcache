@@ -415,7 +415,7 @@ test("O4 : /checkout/done affiche l'état RÉEL connu du serveur (webhooks reçu
       assert.match(String(r.headers.get("content-type")), /text\/html/);
       const html = await r.text();
       assert.match(html, /<html lang="fr">/);
-      assert.doesNotMatch(html, /cs_test_|xvc_|xvp_|xvr_|@|sub_|cus_/, "nothing sensitive");
+      assert.doesNotMatch(html.replaceAll("contact@xvcache.com", "").replace(/[A-Za-z0-9]\*\*\*@[a-z.]+/g, ""), /cs_test_|xvc_|xvp_|xvr_|@|sub_|cus_/, "nothing sensitive (only the public contact address and the masked payer address)");
       return html;
     };
     const has = (html: string, k: keyof typeof CHECKOUT_DONE_PAGES) => html.includes(CHECKOUT_DONE_PAGES[k].fr.title) && html.includes(CHECKOUT_DONE_PAGES[k].fr.body);

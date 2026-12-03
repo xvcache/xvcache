@@ -302,11 +302,11 @@ export function consentRequiredMessage(kind: "upgrade" | "essentiel", lang: stri
  */
 export const CHECKOUT_DONE_PAGES = Object.freeze({
   pending: { fr: { title: "Paiement en cours de confirmation", body: "Nous attendons la confirmation du prestataire de paiement. Cette page se met à jour toute seule. Vous pouvez aussi la fermer : si le paiement est confirmé, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique." } },
-  paid: { fr: { title: "Paiement confirmé", body: "Le prestataire de paiement nous a confirmé le paiement. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  paid: { fr: { title: "Paiement bien reçu", body: "Merci. Votre paiement est confirmé : tout est en ordre et il n'y a rien d'autre à payer. Vous pouvez fermer cette page et revenir à votre assistant." } },
   trial: { fr: { title: "Essai gratuit enregistré", body: "Votre essai est enregistré et aucun paiement n'a été pris. Votre clé d'accès vous est envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
   failed: { fr: { title: "Paiement non abouti", body: "Le paiement n'a pas abouti ou la page de paiement a expiré. Aucune clé n'a été émise. Pour réessayer, demandez-le de nouveau à votre assistant." } },
   refused: { fr: { title: "Paiement non accepté", body: "Ce paiement n'a pas pu être accepté et aucune clé n'a été émise. Si vous avez été débité, l'opérateur procède au remboursement. Vous pouvez fermer cette page." } },
-  unknown: { fr: { title: "Retour de la page de paiement", body: "Nous ne pouvons pas encore indiquer l'état de ce paiement. S'il est confirmé par le prestataire de paiement, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
+  unknown: { fr: { title: "Paiement en cours de confirmation", body: "Nous ne pouvons pas encore indiquer l'état de ce paiement. S'il est confirmé par le prestataire de paiement, votre clé d'accès vous sera envoyée par e-mail, par un lien à usage unique. Vous pouvez fermer cette page et revenir à votre assistant." } },
 });
 export type CheckoutDoneState = keyof typeof CHECKOUT_DONE_PAGES;
 /** Seconds between two automatic reloads of the "pending" page. */
@@ -317,7 +317,7 @@ export const CHECKOUT_RETURN_PAGES = Object.freeze({
   /** Without a known session: the neutral page (never a success claim). */
   done: CHECKOUT_DONE_PAGES.unknown,
   cancel: {
-    fr: { title: "Paiement non effectué", body: "Aucun paiement n'a été effectué. Vous pouvez fermer cette page ; pour reprendre, demandez-le de nouveau à votre assistant." },
+    fr: { title: "Paiement non effectué", body: "Aucun paiement n'a été effectué. Rien n'a été prélevé sur votre moyen de paiement. Vous pouvez fermer cette page sans rien faire d'autre." },
   },
 });
 

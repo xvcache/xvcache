@@ -420,3 +420,13 @@ Rien de ceci n'est fait dans le lot 8b980fa+1, sauf (e) la case CGV et la collec
   - **À l'ouverture de l'essai :** retirer de `ALLOW_EXACT` dans `build.py` les quatre exceptions « bientôt » / "coming soon" (« Essai gratuit de 14 jours : bientôt », "14-day free trial: coming soon", « Bientôt disponible avec l'essai gratuit de 14 jours », "Coming soon with the 14-day free trial"), pour que le build bloque tout reste du bouton « bientôt ».
   - Ce lot n'est ni poussé ni déployé ; `payment_live` et `TRIAL_LIVE` restent à `false`.
 - Ce lot ne part pas en production avant l'avis de l'avocat et l'accord de Julien.
+
+## Routes publiques du tunnel (0.4.1)
+
+Le serveur écoute sur 127.0.0.1:8787 ; seules les routes déclarées dans le tunnel (Cloudflare Zero Trust → Networks → Tunnels → xvcache-mcp → nom d'hôte public mcp.xvcache.com) sont joignables de l'extérieur. Pour la vente il faut, en plus de `/mcp`, `/healthz`, `/pdf/*.pdf` et `/stripe/webhook` :
+
+- `/checkout/*` : pages de retour du paiement (`success_url` = `/checkout/done?session_id=…`, `cancel_url` = `/checkout/cancel`) ;
+- `/key/*` : lien à usage unique de la clé (e-mail) ;
+- `/unsubscribe` : désinscription des e-mails commerciaux.
+
+Contrôle : `curl -s -o /dev/null -w '%{http_code}' https://mcp.xvcache.com/checkout/cancel` doit répondre 200 (et pas 404). Test local équivalent sur le serveur : `curl http://127.0.0.1:8787/checkout/cancel`.

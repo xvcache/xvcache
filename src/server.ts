@@ -347,7 +347,7 @@ async function writeAtomic(target: string, content: string, mode: "create" | "ov
 }
 
 // Offre aux bots (29/11, PROPOSAL to be reviewed by Julien): free local version vs paid hosted Essentiel, read at initialize.
-const server = new McpServer({ name: "xvcache-mcp", version: "0.4.0", description: SERVER_DESCRIPTIONS.local }, { instructions: SERVER_INSTRUCTIONS.local });
+const server = new McpServer({ name: "xvcache-mcp", version: "0.4.1", description: SERVER_DESCRIPTIONS.local }, { instructions: SERVER_INSTRUCTIONS.local });
 
 /**
  * Offer line on the free local responses. The local server has no launch-seat counter: no number is ever shown

@@ -372,6 +372,8 @@ export type ServerSessionRecord = {
   session_id: string; created_at: string; expires_at: string; plan_id: string; trial: boolean; purpose: "new" | "trial" | "trial_conversion";
   pairing_hash?: string; key_hash?: string; reservation_id?: string; converts_subscription?: string; consent_essentiel?: boolean;
   state: "open" | "completed" | "expired" | "async_payment_failed";
+  /** 0.4.1: what the customer really paid at this session (minor units, VAT included: Stripe amount_total) and its currency, as sent by the signed webhook. Absent before 0.4.1 or when nothing was collected. */
+  amount_total?: number; currency?: string;
 };
 
 export type LaunchSeatsView = { max: number; held: number; /** open short reservations (server Checkout Sessions not yet terminal) */ reserved: number; available: number; overflow: number };
@@ -488,6 +490,10 @@ export type SubscriptionView = {
   trial_end_at?: string;
   /** Key delivery (email link only, Julien 24/11). Present on the pairing view. */
   key_delivery?: { channel: "email_link"; status: "sent" | "pending" | "failed" | "revealed" | "expired" | "unavailable"; expires_at?: string };
+  /** 0.4.1, pairing view only: the payer's address masked ("j***@domain"), never in clear. */
+  masked_email?: string;
+  /** 0.4.1, pairing view only: what the webhook reported as paid at checkout (VAT included); absent when unknown. */
+  paid_amount?: { amount_total: number; currency: string };
   /** past_due / canceled: last day to download PDFs of existing proofs (A4). */
   pdf_access_until?: string;
   /** Always null since 24/11/2026: the key is never returned to the AI (email link only). Kept for client compatibility. */
@@ -991,6 +997,39 @@ export class SubscriptionStore {
       if (refusedAction || (p && (p.state === "refused" || p.state === "seats_full" || p.state === "trial_refused"))) return "refused" as const;
       if (ss.state === "completed") return ss.trial ? "trial" as const : "paid" as const;
       return "pending" as const;
+    }, false);
+  }
+
+  /**
+   * 0.4.1: what /checkout/done may show about a session, from the LOCAL state written by the signed webhook (no provider
+   * read). Never a key, a token, an identifier or a full address: only the plan, the amount really paid (VAT included, when
+   * the webhook reported it), the language chosen at consent, the masked address and the state of the key email.
+   */
+  checkoutSessionSummary(session: string | undefined): Promise<{ state: "pending" | "paid" | "trial" | "failed" | "refused" | "unknown"; plan_id?: string; lang?: string;
+    amount_total?: number; currency?: string; masked_email?: string; key_status?: NonNullable<SubscriptionView["key_delivery"]>["status"] }> {
+    if (!session) return Promise.resolve({ state: "unknown" as const });
+    return this.tx((data) => {
+      const ss = data.server_sessions?.[session];
+      if (!ss) return { state: "unknown" as const };
+      const p = ss.pairing_hash ? data.pairings.find((x) => x.code_hash === ss.pairing_hash) : undefined;
+      const state = (() => {
+        if (ss.state === "expired" || ss.state === "async_payment_failed") return "failed" as const;
+        const refusedAction = (data.operator_actions ?? []).some((a) => a.session === session && a.kind === "refund_and_cancel");
+        if (refusedAction || (p && (p.state === "refused" || p.state === "seats_full" || p.state === "trial_refused"))) return "refused" as const;
+        if (ss.state === "completed") return ss.trial ? "trial" as const : "paid" as const;
+        return "pending" as const;
+      })();
+      const out: { state: typeof state; plan_id?: string; lang?: string; amount_total?: number; currency?: string; masked_email?: string; key_status?: NonNullable<SubscriptionView["key_delivery"]>["status"] } = { state, plan_id: ss.plan_id };
+      if (p?.lang) out.lang = p.lang;
+      if (state === "paid" || state === "trial") {
+        if (typeof ss.amount_total === "number" && ss.currency) { out.amount_total = ss.amount_total; out.currency = ss.currency; }
+        const rec = p?.key_hash ? data.subscriptions.find((r) => r.key_hash === p.key_hash) : ss.key_hash ? data.subscriptions.find((r) => r.key_hash === ss.key_hash) : undefined;
+        if (rec) {
+          if (rec.email) out.masked_email = maskEmail(rec.email);
+          out.key_status = this.keyDeliveryView(data, rec).status;
+        }
+      }
+      return out;
     }, false);
   }
 
@@ -1940,6 +1979,13 @@ export class SubscriptionStore {
           : trialLike ? queueAction("cancel_trial_subscription", reason, { subscription: ev.subscription, priority: "urgent" }) : undefined;
         return { duplicate: false, applied: `not_server_session:${money ? "paid" : trialLike ? "trial" : "unpaid"}`, rejected: "not_server_session", ...(operator_action ? { operator_action } : {}) };
       };
+      /** 0.4.1: terminal "completed" + the amount really collected (webhook value, never recomputed), kept for the return page. */
+      const markCompleted = (ss: ServerSessionRecord): void => {
+        ss.state = "completed";
+        if (ev.kind === "checkout_completed" && ev.paid && typeof ev.amount_total === "number" && ev.amount_total > 0 && ev.currency && ss.amount_total === undefined) {
+          ss.amount_total = ev.amount_total; ss.currency = ev.currency.toLowerCase();
+        }
+      };
       /** Arbitrage (b): the paid server session of a trial conversion → same key, new paid subscription, old trial cancelled. */
       const convertTrial = (ss: ServerSessionRecord): BillingResult => {
         if (ev.kind !== "checkout_completed") return { duplicate: false, applied: "ignored" };
@@ -1963,7 +2009,7 @@ export class SubscriptionStore {
         }
         const refused = launchCheckoutRefused(ss.plan_id, undefined, ss.reservation_id);
         if (refused) return refused;
-        ss.state = "completed";
+        markCompleted(ss);
         const old = rec.stripe_subscription;
         rec.stripe_subscription = ev.subscription;
         rec.stripe_customer ??= ev.customer;
@@ -2043,7 +2089,7 @@ export class SubscriptionStore {
               const operator_action = queueAction(DUPLICATE_PAYMENT_POLICY, "duplicate_payment", { subscription: ev.subscription, priority: "high", options: ["stop_future_charges", "refund_and_cancel"] });
               return { duplicate: false, applied: "duplicate_payment", duplicate_payment: true, operator_action };
             }
-            if (ss) ss.state = "completed";
+            if (ss) markCompleted(ss);
             return { duplicate: false, applied: "checkout_already_active" };
           }
           // Julien 29/11 17h40: no key (and no seat) without the Terms accepted on the Stripe page. The webhook always sets
@@ -2060,7 +2106,7 @@ export class SubscriptionStore {
           }
           const refused = launchCheckoutRefused(p.plan_id, p, ss?.reservation_id ?? p.reservation_id);
           if (refused) return refused;
-          if (ss) ss.state = "completed";
+          if (ss) markCompleted(ss);
           const api_key = newSecret("xvc_", 32);
           const rec = this.newRecord(api_key, { plan_id: p.plan_id, quota: null, status, default_lang: p.lang });
           rec.stripe_customer = ev.customer;
@@ -2494,7 +2540,9 @@ export class SubscriptionStore {
       const rec = data.subscriptions.find((s) => s.key_hash === p.key_hash);
       if (!rec) return toolError("PAIRING_EXPIRED", "Subscription no longer exists.", false, "Call present_to_client.");
       delete p.api_key_once; // legacy stores: erased, never returned (key by email link only)
-      return this.view(rec, data);
+      const view = this.view(rec, data);
+      const paidSession = Object.values(data.server_sessions ?? {}).find((x) => x.pairing_hash === p.code_hash && x.state === "completed" && typeof x.amount_total === "number" && !!x.currency);
+      return { ...view, ...(rec.email ? { masked_email: maskEmail(rec.email) } : {}), ...(paidSession ? { paid_amount: { amount_total: paidSession.amount_total!, currency: paidSession.currency! } } : {}) };
     });
   }
 }

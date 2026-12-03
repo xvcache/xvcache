@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 — not published yet (prepared 2026-12-03, local branch prep/v1-deploy)
+
+Return pages of the payment page and a short message for the AI client; sale still closed (`payment_live` and the trial stay false).
+
+- **`/checkout/done`**: reassuring page built from the local state written by the signed webhook (no read at the payment provider): payment received, offer, amount really paid (VAT included, stored from the webhook; generic text when unknown), key sent by email to the masked address (delay, spam folder, address, resend, contact), plugging the key in 2 steps, managing or cancelling the subscription, contact. French by default, English when the consent language is English. Unknown or malformed session → neutral « payment being confirmed » page (never an error, nothing echoed). Never a key, token, identifier or full address. Headers: `no-store`, `noindex`, `no-referrer`, `nosniff`, strict CSP.
+- **`/checkout/cancel`**: nothing was charged, how to try again, contact.
+- **MCP `get_subscription`**: with a `pairing_code` it also returns `masked_email`, `paid_amount_incl_vat` (when known) and a short `human_message` the assistant can relay to its owner (FR/EN, no key); with the key it returns a one-line status message.
+- The public routes `/checkout/*`, `/key/*` and `/unsubscribe` must be routed by the tunnel to the server (see docs/STRIPE-V1-PRODUCTION.md).
+
 ## 0.4.0 — not published yet (prepared 2026-11-30, local branch prep/v1-deploy)
 
 V1 of the hosted subscription, sale still closed: `payment_live` stays false, the trial stays closed and `request_upgrade` / `start_trial` answer that sales are not open yet. Contains the entries below (launch seats, trial keys) and:

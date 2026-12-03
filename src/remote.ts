@@ -12,6 +12,7 @@ import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POS
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
+import { checkoutPageHtml, CHECKOUT_PAGE_HEADERS, subscriptionOwnerMessage, formatPaid, type CheckoutDoneSummary } from "./checkout-pages.js";
 import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, preSale, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, type HostedUnqualifiedReason, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, COMMERCIAL_UNSUBSCRIBE_PATH, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import { StripePermissionError } from "./stripe-server-api.js";
@@ -77,15 +78,6 @@ export type RemoteOptions = {
   subscriptionUrl?: string | null;
 };
 
-function checkoutReturnPage(which: "cancel" | CheckoutDoneState): string {
-  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const p = which === "cancel" ? CHECKOUT_RETURN_PAGES.cancel.fr : CHECKOUT_DONE_PAGES[which].fr;
-  // Oracle phase 3 (point 4): only "pending" reloads itself (relative URL: the query string stays as Stripe gave it).
-  const refresh = which === "pending" ? `<meta http-equiv="refresh" content="${CHECKOUT_DONE_REFRESH_SECONDS}">` : "";
-  return `<!doctype html>\n<html lang="fr">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">${refresh}<title>XVcache — ${esc(p.title)}</title>`
-    + `<style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#222}</style></head>\n`
-    + `<body><h1>${esc(p.title)}</h1><p>${esc(p.body)}</p></body>\n</html>\n`;
-}
 
 
 export const HASH_RE = /^[0-9a-fA-F]{64}$/;
@@ -474,7 +466,10 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         const l = await opts.store.clientLang({ pairing_code, api_key: apiKey });
         return err(apiKey || pairing_code ? r : await withUpgrade(localizeClientError(paymentRequired(), l), l), l);
       }
-      const pub: Record<string, unknown> = { ...r, next_action: pairing_code && r.key_delivery ? keyDeliveryNextAction(r.key_delivery, r) : statusNextAction(r) };
+      const human_message = subscriptionOwnerMessage(r);
+      const { paid_amount, ...rest } = r;
+      const pub: Record<string, unknown> = { ...rest, ...(paid_amount ? { paid_amount_incl_vat: formatPaid(paid_amount.amount_total, paid_amount.currency, (r.default_lang ?? "").toLowerCase().startsWith("en") ? "en" : "fr", false) } : {}),
+        ...(human_message ? { human_message } : {}), next_action: pairing_code && r.key_delivery ? keyDeliveryNextAction(r.key_delivery, r) : statusNextAction(r) };
       delete pub.quota;
       delete pub.next_reset;
       return json(pub);
@@ -678,13 +673,13 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         if (req.method === "GET" && (url.pathname === "/checkout/done" || url.pathname === "/checkout/cancel")) {
           // Recette phase 3: Stripe's success / cancel return pages. Nothing from the query string is used or echoed.
           // Oracle phase 3 (point 4): /checkout/done shows the state known from the webhooks already received (no Stripe read).
-          let state: "cancel" | CheckoutDoneState = "cancel";
+          // 0.4.1: richer pages from the LOCAL state written by the signed webhook (checkoutSessionSummary); never a provider read.
+          let page: "cancel" | CheckoutDoneSummary = "cancel";
           if (url.pathname === "/checkout/done") {
             const sid = url.searchParams.get("session_id") ?? "";
-            state = /^cs_[A-Za-z0-9_]{1,200}$/.test(sid) ? await opts.store.checkoutSessionStatus(sid) : "unknown";
+            page = /^cs_[A-Za-z0-9_]{1,200}$/.test(sid) ? await opts.store.checkoutSessionSummary(sid).catch(() => ({ state: "unknown" as const })) : { state: "unknown" };
           }
-          res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" })
-            .end(checkoutReturnPage(state));
+          res.writeHead(200, CHECKOUT_PAGE_HEADERS).end(checkoutPageHtml(page, { mcpUrl: `${baseUrl}/mcp` }));
           return;
         }
         if (url.pathname !== "/mcp") { res.writeHead(404).end(); return; }

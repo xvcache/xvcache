@@ -207,24 +207,24 @@ test("TVA automatique (Julien 30/11 17h01) : sessions avec automatic_tax + adres
   assert.equal(e.ok, true, "autoliquidation (TVA intracommunautaire) : 19 € sans taxe, accepté");
 });
 
-test("version 0.4.0 partout : package.json, server.json, initialize local, /healthz et initialize hébergés", async () => {
+test("version 0.4.1 partout : package.json, server.json, initialize local, /healthz et initialize hébergés", async () => {
   const root = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
   const pkg = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
   const sj = JSON.parse(await fs.readFile(path.join(root, "server.json"), "utf8"));
-  assert.equal(pkg.version, "0.4.0");
+  assert.equal(pkg.version, "0.4.1");
   assert.equal(sj.version, pkg.version);
   assert.equal(sj.packages[0].version, pkg.version);
-  assert.match(await fs.readFile(path.join(root, "dist", "server.js"), "utf8"), /name: "xvcache-mcp", version: "0\.4\.0"/);
-  assert.match(await fs.readFile(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.4\.0 /m);
+  assert.match(await fs.readFile(path.join(root, "dist", "server.js"), "utf8"), /name: "xvcache-mcp", version: "0\.4\.1"/);
+  assert.match(await fs.readFile(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.4\.1 /m);
   const { dir, store } = await storeAt("version");
   const witness = new HostedWitness({ dataDir: dir, tsa: null, ots: { enabled: false, calendars: [] }, batchWindowMs: 20, onAlert: () => {} });
   const srv = await startRemoteServer({ store, witness, dataDir: dir, port: 0, billing: undefined });
   try {
     const h = await (await fetch(srv.url.replace(/\/mcp$/, "/healthz"))).json() as { name: string; version: string };
-    assert.deepEqual(h, { ok: true, name: "xvcache-remote", version: "0.4.0" });
+    assert.deepEqual(h, { ok: true, name: "xvcache-remote", version: "0.4.1" });
     const res = await fetch(srv.url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } }) });
     const txt = await res.text();
-    assert.match(txt, /"serverInfo":\{[^}]*"name":"xvcache-remote"[^}]*"version":"0\.4\.0"/);
+    assert.match(txt, /"serverInfo":\{[^}]*"name":"xvcache-remote"[^}]*"version":"0\.4\.1"/);
   } finally { await srv.close(); }
 });
