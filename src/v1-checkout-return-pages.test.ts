@@ -189,6 +189,7 @@ test("/checkout/cancel : rien n'a été prélevé, comment réessayer, contact ;
     assert.match(t, /Rien n'a été prélevé/);
     assert.match(t, /assistant/i);
     assert.match(t, /30 minutes/);
+    assert.match(t, /English: no payment was made and nothing was charged/);
     assert.ok(t.includes("contact@xvcache.com"));
     await leakCheck(x, html);
   } finally { await x.srv.close(); }

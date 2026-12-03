@@ -105,7 +105,8 @@ function contactSection(lang: PageLang): Section {
   return { h: lang === "fr" ? "Une question ?" : "Any question?", html: pm(lang === "fr" ? "Écrivez-nous à {mail} : une personne vous répond." : "Write to {mail}: a person replies.") };
 }
 
-const ENGLISH_NOTE = `<p lang="en"><em>English: if you have just paid, there is nothing else to do. Your access key is sent to the email address entered at checkout as a one-time link (check your spam folder). Nothing has been charged if you cancelled. Contact: ${mail}.</em></p>`;
+const ENGLISH_NOTE = `<p lang="en"><em>English: if you have just paid, there is nothing else to do. Your access key is sent to the email address entered at checkout as a one-time link (check your spam folder). Contact: ${mail}.</em></p>`;
+const ENGLISH_NOTE_CANCEL = `<p lang="en"><em>English: no payment was made and nothing was charged. To try again, ask your AI assistant for a new payment link. Contact: ${mail}.</em></p>`;
 
 /** Full HTML of /checkout/done (state) or /checkout/cancel ("cancel"). */
 export function checkoutPageHtml(which: "cancel" | CheckoutDoneSummary, o: { mcpUrl: string }): string {
@@ -154,7 +155,7 @@ export function checkoutPageHtml(which: "cancel" | CheckoutDoneSummary, o: { mcp
     + `<title>XVcache — ${esc(title)}</title><style>${css}</style></head>\n`
     + `<body><h1>${esc(title)}</h1><p class="lead">${esc(body)}</p>\n`
     + sections.map((x) => `<h2>${esc(x.h)}</h2>\n${x.html}`).join("\n")
-    + (english ? `\n${ENGLISH_NOTE}` : "") + `\n</body>\n</html>\n`;
+    + (english ? `\n${cancel ? ENGLISH_NOTE_CANCEL : ENGLISH_NOTE}` : "") + `\n</body>\n</html>\n`;
 }
 
 /** Security headers of both pages: never cached, never indexed, no referrer, no script, not framed. */
