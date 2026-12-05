@@ -128,16 +128,21 @@ test("G-E1: a trial key is not shown until Terms acceptance is recorded (date, t
 });
 
 test("G-E3: trial key-link email uses Sophie's wording and the date fallback when the end date is unknown", () => {
-  const known = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true, trial_end: "2026-12-13T12:00:00.000Z" });
+  const known = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true, trial_end: "2026-12-13T12:00:00.000Z", unsubscribeUrl: "https://mcp.example.invalid/unsubscribe?token=tok-demo"});
   assert.equal(known.subject, "XVcache : votre lien pour afficher votre clé d'essai (usage unique)");
   assert.match(known.text, /Votre essai gratuit de 14 jours de XVcache Coffre horodaté a commencé/);
   assert.doesNotMatch(known.text, /Merci pour votre abonnement/);
   assert.doesNotMatch(known.text, /facture/i);
-  const fallbackFr = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true });
+  const fallbackFr = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true, unsubscribeUrl: "https://mcp.example.invalid/unsubscribe?token=tok-demo"});
   assert.match(fallbackFr.text, /Il prendra fin 14 jours après sa création/);
-  const fallbackEn = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "en", trial: true });
+  const fallbackEn = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "en", trial: true, unsubscribeUrl: "https://mcp.example.invalid/unsubscribe?token=tok-demo"});
   assert.equal(fallbackEn.subject, "XVcache: your link to view your trial key (one-time)");
   assert.match(fallbackEn.text, /It will end 14 days after it was created/);
+  assert.match(known.text, /https:\/\/mcp\.example\.invalid\/unsubscribe\?token=tok-demo/);
+  assert.match(known.text, /contact@xvcache\.com/);
+  assert.match(known.html, /href="https:\/\/mcp\.example\.invalid\/unsubscribe\?token=tok-demo"/);
+  assert.match(known.html, /Se désinscrire/);
+  assert.match(fallbackEn.html, /Unsubscribe/);
 });
 
 test("dénomination: empty company name does not reveal the key; FR and EN errors are clear", async () => {
@@ -260,7 +265,7 @@ test("commercial emails: unsubscribe link required; opposition list and opt-out 
   if (!blockedBox.sent) assert.equal(blockedBox.reason, "marketing_opted_out");
 
   // Service / key-link email is still produced (and would still be sent) even when the person opted out.
-  const service = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true });
+  const service = keyLinkEmail({ link: "https://mcp.example.invalid/key/tok", expires_at: "2026-11-30T12:00:00.000Z", lang: "fr", trial: true, unsubscribeUrl: "https://mcp.example.invalid/unsubscribe?token=tok-demo"});
   assert.equal(service.subject.startsWith("XVcache : votre lien"), true);
   assert.equal(await boxed.isMarketingOpposed(boxEmail), true);
 });

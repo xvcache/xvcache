@@ -49,6 +49,7 @@
     "dist/remote.js",
     "dist/tsa-tokens.js",
     "dist/key-delivery.js",
+    "dist/commercial-email.js",
     "dist/web-trial.js",
     "dist/stripe-webhook.js",
     "dist/stripe-price-table.js",

@@ -211,7 +211,7 @@ test("Cloudflare mailer: REST call shape (POST /accounts/{id}/email/sending/send
   const seen: { url: string; init: any }[] = [];
   const ok: FetchFn = async (url, init) => { seen.push({ url, init }); return { ok: true, status: 200, json: async () => ({ success: true, errors: [], result: { message_id: "<id@x>", delivered: ["a@b.example"], permanent_bounces: [], queued: [], suppressed_recipients: [] } }) }; };
   const m = cloudflareMailer({ accountId: "acc123", apiToken: "tok_test", from: "cle@xvcache.com", fromName: "XVcache", replyTo: "contact@xvcache.com", fetchImpl: ok });
-  const mail = keyLinkEmail({ link: "https://mcp.xvcache.com/key/abc", expires_at: "2026-11-24T07:00:00Z", lang: "fr" });
+  const mail = keyLinkEmail({ link: "https://mcp.xvcache.com/key/abc", expires_at: "2026-11-24T07:00:00Z", lang: "fr", unsubscribeUrl: "https://mcp.example.invalid/unsubscribe?token=tok-demo"});
   assert.deepEqual(await m.send({ to: "a@b.example", ...mail }), { message_id: "<id@x>" });
   assert.equal(seen[0].url, "https://api.cloudflare.com/client/v4/accounts/acc123/email/sending/send");
   assert.equal(seen[0].init.method, "POST");
@@ -227,4 +227,36 @@ test("Cloudflare mailer: REST call shape (POST /accounts/{id}/email/sending/send
   await assert.rejects(cloudflareMailer({ accountId: "a", apiToken: "t", from: "f@x.com", fetchImpl: bad }).send({ to: "a@b.example", ...mail }), /403.*10102/);
   const bounce: FetchFn = async () => ({ ok: true, status: 200, json: async () => ({ success: true, result: { permanent_bounces: ["a@b.example"] } }) });
   await assert.rejects(cloudflareMailer({ accountId: "a", apiToken: "t", from: "f@x.com", fetchImpl: bounce }).send({ to: "a@b.example", ...mail }), /bounce/);
+});
+
+test("key-link email includes a working /unsubscribe link (Sophie, 5/12/2026): every key email, trial or paid", async () => {
+  const cap = capture();
+  const { srv, hook, base, keyDelivery, store } = await setup("unsub-in-key-mail", { mailer: cap.mailer });
+  try {
+    const { ai, ref } = await pairingViaAi(srv.url);
+    const r = await post(hook, evt("checkout.session.completed", { id: "cs_unsub", client_reference_id: ref, customer: "cus_u", subscription: "sub_u", payment_status: "paid", customer_details: { email: "marie@cabinet.example" }, locale: "fr" , ...exampleCheckoutPayment() }));
+    assert.equal(r.status, 200);
+    await keyDelivery!.idle();
+    assert.equal(cap.sent.length, 1);
+    const m = cap.sent[0];
+    const match = m.text.match(new RegExp(base.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&") + "/unsubscribe\\?token=([A-Za-z0-9_\\-\\.]+)"));
+    assert.ok(match, "plain-text email must contain the /unsubscribe?token= link: " + m.text.slice(-300));
+    const token = match![1];
+    assert.match(m.html, new RegExp("href=\"" + base.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&") + "/unsubscribe\\?token=" + token.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&") + "\""));
+    assert.match(m.html, /Se désinscrire/);
+    assert.doesNotMatch(m.text + m.html, /xvc_[A-Za-z0-9_-]{20,}/);
+    const verified = await store.verifyUnsubscribeToken(token);
+    assert.equal(verified.ok, true);
+    if (verified.ok) assert.equal(verified.lang, "fr");
+    assert.equal(await store.isMarketingOpposed("marie@cabinet.example"), false);
+    const get = await fetch(base + "/unsubscribe?token=" + encodeURIComponent(token));
+    assert.equal(get.status, 200);
+    const getHtml = await get.text();
+    assert.match(getHtml, /Confirmer la désinscription/);
+    assert.equal(await store.isMarketingOpposed("marie@cabinet.example"), false, "GET must not consume the link");
+    const postUnsub = await fetch(base + "/unsubscribe?token=" + encodeURIComponent(token), { method: "POST" });
+    assert.equal(postUnsub.status, 200);
+    assert.equal(await store.isMarketingOpposed("marie@cabinet.example"), true);
+    await ai.close();
+  } finally { await srv.close(); }
 });

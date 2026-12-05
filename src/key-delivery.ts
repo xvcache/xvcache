@@ -1,6 +1,7 @@
 import type http from "node:http";
 import type { PendingKeyDelivery, DeliveryState, SubscriptionStore } from "./subscriptions.js";
 import { TRIAL_TERMS_ACCEPTANCE_MESSAGE, TERMS_VERSION, TRIAL_COMMERCIAL_CONTACT_NOTICE, TRIAL_MARKETING_OPT_OUT_LABEL, privacyPageUrl, COMMERCIAL_UNSUBSCRIBE_PATH, XVCACHE_CONTACT_EMAIL } from "./v1-rules.js";
+import { unsubscribeUrl } from "./commercial-email.js";
 
 /**
  * 0.3.0 — delivery of the API key after payment, by email, through Cloudflare Email Sending (REST API).
@@ -84,7 +85,7 @@ function parisDate(iso: string, lang: string): string {
  * The email: a link, its expiry, never the key.
  * G-E3: when trial is true, use the trial wording (Sophie, 29/11/2026-cgv-essai-libre-service.md), not "Thank you for subscribing".
  */
-export function keyLinkEmail(o: { link: string; expires_at: string; lang: string; trial?: boolean; trial_end?: string }): { subject: string; text: string; html: string } {
+export function keyLinkEmail(o: { link: string; expires_at: string; lang: string; trial?: boolean; trial_end?: string; unsubscribeUrl: string }): { subject: string; text: string; html: string } {
   const fr = o.lang === "fr";
   const until = parisTime(o.expires_at, fr ? "fr" : "en");
   const publisher = fr ? PUBLISHER_LINE : PUBLISHER_LINE_EN;
@@ -156,12 +157,17 @@ export function keyLinkEmail(o: { link: string; expires_at: string; lang: string
         ];
     subject = fr ? "XVcache : votre lien pour afficher votre clé d'accès (usage unique)" : "XVcache: your link to view your access key (one-time)";
   }
+  const unsubLine = fr
+    ? `Vous pouvez vous opposer aux e-mails présentant des offres XVcache à tout moment, gratuitement : ${o.unsubscribeUrl} ou en écrivant à ${XVCACHE_CONTACT_EMAIL}.`
+    : `You can object to emails about XVcache offers at any time, free of charge: ${o.unsubscribeUrl} or by writing to ${XVCACHE_CONTACT_EMAIL}.`;
+  const unsub = fr ? "Se désinscrire" : "Unsubscribe";
   const html = `<!doctype html><html lang="${fr ? "fr" : "en"}"><body style="font-family:Arial,Helvetica,sans-serif;color:#0E1626;line-height:1.5;max-width:560px">`
     + lines.map((l) => (l === o.link
       ? `<p><a href="${esc(o.link)}" style="display:inline-block;background:#0E1626;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">${fr ? (o.trial === true ? "Afficher ma clé d'essai (une seule fois)" : "Afficher ma clé (une seule fois)") : (o.trial === true ? "Show my trial key (once)" : "Show my key (once)")}</a></p>`
       : l === "" ? "" : `<p>${esc(l)}</p>`)).join("")
+    + `<p><a href="${esc(o.unsubscribeUrl)}">${esc(unsub)}</a> — ${esc(unsubLine)}</p>`
     + `</body></html>`;
-  return { subject, text: lines.join("\n"), html };
+  return { subject, text: lines.join("\n") + "\n\n" + unsubLine, html };
 }
 
 export type DeliveryLog = (line: Record<string, unknown>) => void;
@@ -206,7 +212,8 @@ export class KeyDeliveryService {
 
   private async run(d: PendingKeyDelivery): Promise<void> {
     if (await this.o.store.deliveryAlreadySent(d.token_hash)) return;
-    const mail = keyLinkEmail({ link: this.linkFor(d.token), expires_at: d.expires_at, lang: d.lang, trial: d.trial === true, trial_end: d.trial_end });
+    const unsub = unsubscribeUrl(this.baseOverride ?? this.o.publicBaseUrl(), await this.o.store.issueUnsubscribeToken(d.email, d.lang));
+    const mail = keyLinkEmail({ link: this.linkFor(d.token), expires_at: d.expires_at, lang: d.lang, trial: d.trial === true, trial_end: d.trial_end, unsubscribeUrl: unsub });
     const delays = this.o.retryDelaysMs ?? [0, 60_000, 600_000];
     const id = d.token_hash.slice(0, 12);
     let last = "";
