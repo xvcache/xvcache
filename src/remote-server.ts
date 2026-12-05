@@ -186,6 +186,8 @@ const srv = await startRemoteServer({
   // 0.5.0: the same restricted-key executor for the webhook's preventive actions, only when sales are wired.
   ...(sales.stripeServerApi ? { stripeServerApi: sales.stripeServerApi } : {}),
   trialLive: sales.trialLive,
+  // 0.6.0: browser origins allowed to call POST /trial/start (https only; default xvcache.com and www.xvcache.com).
+  ...(env.XVCACHE_WEB_TRIAL_ORIGINS ? { webTrialOrigins: env.XVCACHE_WEB_TRIAL_ORIGINS.split(",").map((x) => x.trim().replace(/\/$/, "")).filter((x) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(x)) } : {}),
 });
 publicBase ||= srv.url.replace(/\/mcp$/, "");
 void store.purgeExpiredPersonalData().catch((e) => process.stderr.write(`xvcache-remote: personal-data purge error: ${e instanceof Error ? e.message : String(e)}\n`));

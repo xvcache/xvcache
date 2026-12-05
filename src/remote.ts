@@ -8,17 +8,18 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { getOffer, listPlans, presentToClient, recommendPlan, requestUpgradeFlow, PAID_PLAN_ID, isPaidPlanId, isPaymentLive, type Billing } from "./plans.js";
 import { toolError, type ToolError } from "./errors.js";
-import { SubscriptionStore, existingProofAccess, postTerminationAccessUntil, POST_TERMINATION_ACCESS_DAYS, type SubscriptionRecord } from "./subscriptions.js";
+import { SubscriptionStore, trialEmailHash, existingProofAccess, postTerminationAccessUntil, POST_TERMINATION_ACCESS_DAYS, type SubscriptionRecord } from "./subscriptions.js";
 import { HostedWitness, type HostedProof, type HostedVerification } from "./witness.js";
 import { localizedVerdict, kindWhenFingerprintMatches, type DisplayKind } from "./certificate.js";
 import { EU_LANGS, resolveLang, DEFAULT_TZ } from "./i18n.js";
 import { checkoutPageHtml, CHECKOUT_PAGE_HEADERS, subscriptionOwnerMessage, formatPaid, type CheckoutDoneSummary } from "./checkout-pages.js";
-import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, preSale, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, type HostedUnqualifiedReason, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, COMMERCIAL_UNSUBSCRIBE_PATH, type CheckoutDoneState } from "./v1-rules.js";
+import { AI_CLIENT_WITHOUT_AUTH_TEXTS, OFFER_NOTICE_ON_VERIFY, preSale, SERVER_DESCRIPTIONS, SERVER_INSTRUCTIONS, SUBSCRIPTION_PAGE_URL, UPGRADE_NEXT_ACTION, offerNotice, trialContinueTexts, upgradeFields, type OfferNoticeContext, type HostedUnqualifiedReason, CHECKOUT_RETURN_PAGES, CHECKOUT_DONE_PAGES, CHECKOUT_DONE_REFRESH_SECONDS, consentRequiredMessage, PAYMENT_PAGE_UNAVAILABLE_TEXTS, localizeClientError, localizedMessage, COMMERCIAL_UNSUBSCRIBE_PATH, effectiveTrialLive, type CheckoutDoneState } from "./v1-rules.js";
 import { isServerBilling, type ServerBilling, type TrialCreationOutcome } from "./server-checkout.js";
 import { StripePermissionError } from "./stripe-server-api.js";
 import type { StripeServerApi } from "./stripe-server-api.js";
 import { STRIPE_WEBHOOK_PATH, handleStripeWebhook, retryPreventiveActions, reconcileBillingOnStartup, trialCancelGuard, announceOperatorActions, resolveWebhookPriceTable, type WebhookLog, type LineItemsFetcher, type StripeBillingActions } from "./stripe-webhook.js";
 import type { PriceTable, PriceTableLoad } from "./stripe-price-table.js";
+import { WEB_TRIAL_PATH, WEB_TRIAL_DEFAULT_ORIGINS, WebTrialLimiter, handleWebTrial } from "./web-trial.js";
 import { KEY_PAGE_PREFIX, handleKeyPage, handleUnsubscribePage, type KeyDeliveryService } from "./key-delivery.js";
 
 /**
@@ -46,6 +47,10 @@ export type RemoteOptions = {
   billingTestMode?: boolean;
   /** Tests only: allow request_upgrade(trial=true) while the public TRIAL_LIVE flag stays false. */
   trialLive?: boolean;
+  /** 0.6.0: browser origins allowed to call POST /trial/start (default: xvcache.com). Preview tests may add one origin. */
+  webTrialOrigins?: readonly string[];
+  /** Tests: called when the background processing of a web trial request ends. */
+  onWebTrialSettled?: (outcome: "started" | "error") => void;
   billingLog?: WebhookLog;
   /** 0.3.0: email delivery of a one-time link to the key after payment (off unless given). */
   keyDelivery?: KeyDeliveryService;
@@ -401,6 +406,34 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
     };
   }
 
+  /** request_upgrade and the website trial form (POST /trial/start) go through this one function: same guards, same flow. */
+  function runRequestUpgrade(input: Parameters<typeof requestUpgradeFlow>[0]) {
+    return requestUpgradeFlow(input, {
+      billing: opts.billing,
+      allowTestCheckout: opts.billingTestMode === true,
+      trialLive: opts.trialLive,
+      launchSeats: () => opts.store.launchSeats(),
+      ...(isServerBilling(opts.billing) ? { createTrial: (pairing_code: string, email: string) => createTrialNow(pairing_code, email) } : {}),
+      pairingCode: async () => {
+        const requested = (input.plan_id ?? "").trim();
+        const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;
+        const made = await opts.store.createPairingIfAvailable({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() }, ...(input.trial ? { trial: true } : {}) });
+        return "pairing_code" in made ? made.pairing_code : made;
+      },
+    });
+  }
+
+  // 0.6.0 (prepared, not deployed): website trial form. Closed unless the trial is open and the server billing is wired.
+  const webTrialLimiter = new WebTrialLimiter();
+  const webTrialOrigins = opts.webTrialOrigins ?? WEB_TRIAL_DEFAULT_ORIGINS;
+  async function startWebTrial(o: { email: string; lang: "fr" | "en"; consent_quote: string }): Promise<void> {
+    // One trial per address: a pending or created trial for the same address (hash) is not duplicated, silently.
+    const h = trialEmailHash(o.email);
+    if ((await opts.store.trialCreations()).some((c) => c.email_hash === h && c.state !== "failed")) return;
+    const r = await runRequestUpgrade({ trial: true, plan_id: PAID_PLAN_ID, lang: o.lang, human_confirmed: true, consent_quote: o.consent_quote, email: o.email });
+    if (r.ok === false) process.stderr.write(`xvcache web-trial: not started (${String(r.code ?? "unknown")})\n`);
+  }
+
   function build(apiKey: string | null): McpServer {
     // Offre aux bots (29/11, PROPOSAL): what the AI client reads at initialize — free vs paid, bilingual (language unknown yet).
     const s = new McpServer({ name: "xvcache-remote", version: VERSION, description: SERVER_DESCRIPTIONS.hosted }, { instructions: SERVER_INSTRUCTIONS.hosted });
@@ -441,19 +474,7 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         trial: z.boolean().optional().describe("true = the 14-day trial WITHOUT any card and without any payment page (created at once, ends by itself with no charge)"),
       },
     }, async (input) => {
-      const r = await requestUpgradeFlow(input, {
-        billing: opts.billing,
-        allowTestCheckout: opts.billingTestMode === true,
-        trialLive: opts.trialLive,
-        launchSeats: () => opts.store.launchSeats(),
-        ...(isServerBilling(opts.billing) ? { createTrial: (pairing_code: string, email: string) => createTrialNow(pairing_code, email) } : {}),
-        pairingCode: async () => {
-          const requested = (input.plan_id ?? "").trim();
-          const plan_id = isPaidPlanId(requested) ? requested : PAID_PLAN_ID;
-          const made = await opts.store.createPairingIfAvailable({ plan_id, lang: resolveLang(input.lang).lang, consent: { quote: (input.consent_quote ?? "").slice(0, 500), at: new Date().toISOString() }, ...(input.trial ? { trial: true } : {}) });
-          return "pairing_code" in made ? made.pairing_code : made;
-        },
-      });
+      const r = await runRequestUpgrade(input);
       return r.ok === false ? err(r as unknown as ToolError, input.lang) : json(opts.billingTestMode ? { ...r, test_mode: true, test_mode_note: "Payment TEST mode: no real payment is possible (test cards only). Tell the human that online subscription is not open yet (sales opening to be confirmed) and that nothing was charged." } : r);
     });
 
@@ -660,6 +681,17 @@ export function createRemoteApp(opts: RemoteOptions): { handler: http.RequestLis
         }
         if (url.pathname === STRIPE_WEBHOOK_PATH) {
           await handleStripeWebhook(req, res, { store: opts.store, secret: opts.stripeWebhookSecret, log: opts.billingLog, onKeyDelivery: opts.keyDelivery ? (d) => opts.keyDelivery!.deliver(d) : undefined, priceTable: opts.stripePriceTable, stripePriceTablePath: opts.stripePriceTablePath, onOperatorAlert: opts.onOperatorAlert, fetchLineItems: opts.fetchLineItems, billingActions: opts.billingActions, billingActionsAutomatic: opts.billingActionsAutomatic, stripeServerApi: opts.stripeServerApi });
+          return;
+        }
+        if (url.pathname === WEB_TRIAL_PATH) {
+          await handleWebTrial(req, res, {
+            origins: webTrialOrigins,
+            open: () => (opts.trialLive ?? effectiveTrialLive()) === true && isServerBilling(opts.billing),
+            start: startWebTrial,
+            limiter: webTrialLimiter,
+            log: (l) => process.stderr.write(l + "\n"),
+            ...(opts.onWebTrialSettled ? { onSettled: opts.onWebTrialSettled } : {}),
+          });
           return;
         }
         if (url.pathname.startsWith(KEY_PAGE_PREFIX)) {
